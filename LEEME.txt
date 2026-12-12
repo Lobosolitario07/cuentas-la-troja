@@ -1,0 +1,28 @@
+Cuentas La Troja: app para la Sunmi V2
+======================================
+
+Esta carpeta es el proyecto de la app. Para sacar el APK hay que compilarlo
+una vez. Hay dos formas:
+
+FORMA 1: en tu compu con Android Studio (gratis)
+1. Instalá Node.js (versión 18 o más nueva) y Android Studio.
+2. Abrí una terminal en esta carpeta y corré:
+     npm install
+     npx cap sync android
+3. En Android Studio: File > Open y elegí la carpeta "android" de aquí.
+4. Esperá que termine de cargar y andá a Build > Build App Bundle(s) / APK(s) > Build APK(s).
+5. El APK queda en android/app/build/outputs/apk/debug/app-debug.apk
+
+FORMA 2: con GitHub (sin instalar nada)
+1. Creá un repositorio privado en GitHub y subí todo el contenido de esta carpeta.
+2. GitHub construye el APK solo (pestaña Actions, "Construir APK").
+3. Cuando termine, entrá a la corrida y descargá "cuentas-la-troja-apk".
+
+INSTALAR EN LA SUNMI
+1. Pasá el app-debug.apk a la Sunmi (cable, Drive o WhatsApp).
+2. Abrilo y, si lo pide, permití instalar apps de origen desconocido.
+3. La app abre con el papel en 58 mm. En Ajustes probá "Imprimir prueba".
+
+CAMBIAR EL SISTEMA
+Si se actualiza cuentas-la-troja.html, se copia encima de www/index.html
+y se vuelve a compilar.

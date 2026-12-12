@@ -1,0 +1,6 @@
+{
+  "appId": "cr.latroja.cuentas",
+  "appName": "Cuentas La Troja",
+  "webDir": "www",
+  "android": { "minWebViewVersion": 55 }
+}
