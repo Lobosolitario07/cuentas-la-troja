@@ -180,7 +180,53 @@ function plugin(nombre){ if(!EN_APP) return null; try{ return CAP.registerPlugin
 const SUNMI = plugin('SunmiPrinter');
 if(EN_APP && !S.appIniciada){ S.config.ancho = 58; S.appIniciada = true; save(); }
 // En la Sunmi se borran solas las ventas que ya se enviaron a la compu y tienen más de 3 días
-if(EN_APP){ const lim = Date.now()-3*86400000; const n0=S.ventas.length; S.ventas = S.ventas.filter(v=>!(v.enviada && v.fecha<lim)); if(S.ventas.length!==n0) save(); }
+if(EN_APP){ const lim = Date.now()-3*86400000; const n0=S.ventas.length; S.ventas = S.ventas.filter(v=>!((v.enviada||v.sheets) && v.fecha<lim)); if(S.ventas.length!==n0) save(); }
+/* ============ Google Sheets ============ */
+let sheetsEnviando = false, sheetsEstado = '';
+function urlSheetsValida(u){ return /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(String(u||'').trim()); }
+function filaVenta(v){
+  return {id:v.id, numero:numVenta(v), fecha:diaKey(v.fecha), hora:hora(v.fecha), mesa:v.mesa, metodo:v.metodo,
+    base:Math.round(v.base), iva:Math.round(v.iva), servicio:Math.round(v.servicio), total:v.total,
+    detalle:v.items.map(i=>i.cant+'x '+i.nombre+(i.nota?' ('+i.nota+')':'')).join(' | '),
+    origen:v.origen||(EN_APP?'Sunmi':'Compu'),
+    items:v.items.map(i=>({nombre:i.nombre, cant:i.cant, precio:i.precio}))};
+}
+async function enviarSheets(manual){
+  const url = (S.config.sheetsUrl||'').trim();
+  if(!urlSheetsValida(url)){ if(manual) toast('Primero pegá el enlace de la hoja en Ajustes'); return; }
+  if(sheetsEnviando) return;
+  const pend = S.ventas.filter(v=>!v.sheets).slice(0,50);
+  if(!pend.length){ if(manual) toast('No hay ventas pendientes'); return; }
+  sheetsEnviando = true;
+  try{
+    const r = await fetch(url, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body:JSON.stringify({accion:'ventas', ventas:pend.map(filaVenta)})});
+    const d = await r.json();
+    if(!d || !d.ok) throw new Error((d&&d.error)||'respuesta rara');
+    const ok = new Set(d.recibidas||[]);
+    S.ventas.forEach(v=>{ if(ok.has(v.id)) v.sheets = true; });
+    S.sheetsUltimo = Date.now(); sheetsEstado = ''; save();
+    if(manual) toast(ok.size+' venta(s) enviadas a la hoja');
+  }catch(e){
+    sheetsEstado = 'No se pudo enviar ('+hora(Date.now())+'). Se reintenta sola.';
+    if(manual) toast('No se pudo enviar. Revisá el internet o el enlace.');
+  }finally{ sheetsEnviando = false; }
+  if(vista==='ventas'||vista==='ajustes') render();
+  if(S.ventas.some(v=>!v.sheets) && !sheetsEstado) setTimeout(()=>enviarSheets(false), 1000);
+}
+async function probarSheets(){
+  const u = document.getElementById('c_sheets').value.trim();
+  if(!urlSheetsValida(u)) return toast('El enlace debe empezar con https://script.google.com/macros/s/ y terminar en /exec');
+  S.config.sheetsUrl = u; save();
+  try{
+    const r = await fetch(u+'?accion=probar'); const d = await r.json();
+    if(d && d.ok){ toast('Conectado a la hoja "'+(d.hoja||'')+'"'); enviarSheets(false); }
+    else toast('La hoja respondió con error');
+  }catch(e){ toast('No se pudo conectar. Revisá el internet o el enlace.'); }
+  render();
+}
+setInterval(()=>{ if(S.ventas.some(v=>!v.sheets)) enviarSheets(false); }, 120000);
+window.addEventListener('online', ()=>enviarSheets(false));
+setTimeout(()=>enviarSheets(false), 3000);
 function numVenta(v){ return (v.origen?v.origen.charAt(0)+'-':'')+String(v.numero).padStart(5,'0'); }
 async function enviarVentas(){
   const pend = S.ventas.filter(v=>!v.enviada);
@@ -468,6 +514,7 @@ function cerrarCuenta(imprimir){
   save(); cerrarModal();
   if(imprimir) imprimirVenta(venta);
   toast('Cuenta cerrada · '+fmt(t.total));
+  enviarSheets(false);
   go('mesas');
 }
 
@@ -529,6 +576,7 @@ function cobrarParte(imprimir){
   save(); cerrarModal();
   if(imprimir) imprimirVenta(venta);
   toast('Parte cobrada · '+fmt(t.total));
+  enviarSheets(false);
   if(S.cuentas[mesaSel]) render(); else go('mesas');
 }
 
@@ -685,11 +733,20 @@ async function borrarProd(id){
 
 /* ============ Ventas ============ */
 let diaSel = null;
+function bloqueSheets(){
+  const pend = S.ventas.filter(v=>!v.sheets).length;
+  return `<div class="card"><h2 class="sec">Hoja de Google Sheets</h2>
+    <p style="margin:4px 0">${pend?`<b>${pend}</b> venta(s) esperando para enviarse.`:'Todas las ventas están en la hoja.'}
+    ${S.sheetsUltimo?`<span class="muted"> Último envío: ${fecha(S.sheetsUltimo)} ${hora(S.sheetsUltimo)}.</span>`:''}</p>
+    ${sheetsEstado?`<p class="muted" style="margin:4px 0">${esc(sheetsEstado)}</p>`:''}
+    <button class="small" onclick="enviarSheets(true)" ${pend?'':'disabled'}>Enviar ahora</button></div>`;
+}
 function vVentasApp(){
   const pend = S.ventas.filter(v=>!v.enviada).length;
   const vs = S.ventas.filter(v=>diaKey(v.fecha)===diaKey(Date.now())).sort((a,b)=>b.fecha-a.fecha);
-  return `<div class="card">
-    <h2 class="sec">Enviar ventas a la compu</h2>
+  const conSheets = urlSheetsValida(S.config.sheetsUrl);
+  return `${conSheets?bloqueSheets():''}<div class="card" ${conSheets?'style="margin-top:12px"':''}>
+    <h2 class="sec">${conSheets?'Enviar por archivo (si no hay internet)':'Enviar ventas a la compu'}</h2>
     <p class="muted" style="font-size:14px">Hay <b>${pend}</b> venta(s) sin enviar. Mandá el archivo a la compu (por WhatsApp, Drive o correo) y ahí lo cargás en Ventas con "Cargar ventas de la Sunmi".</p>
     <button class="primary" onclick="enviarVentas()" ${pend?'':'disabled'}>Enviar ventas</button>
   </div>
@@ -701,6 +758,9 @@ function vVentasApp(){
 }
 function vVentas(){
   if(EN_APP) return vVentasApp();
+  return (urlSheetsValida(S.config.sheetsUrl)?bloqueSheets()+'<div style="height:12px"></div>':'') + vVentasCompu();
+}
+function vVentasCompu(){
   const dias = [...new Set(S.ventas.map(v=>diaKey(v.fecha)))].sort().reverse();
   if(!diaSel || !dias.includes(diaSel)) diaSel = dias[0] || diaKey(Date.now());
   const vs = S.ventas.filter(v=>diaKey(v.fecha)===diaSel).sort((a,b)=>b.fecha-a.fecha);
@@ -810,6 +870,13 @@ function vAjustes(){
       <td class="num"><button class="small" onclick="moverMesa(${ix},-1)">↑</button><button class="small" onclick="moverMesa(${ix},1)">↓</button>
       <button class="small danger" onclick="borrarMesa('${m.id}')">Borrar</button></td></tr>`).join('')}</tbody></table>
     <div class="row" style="margin-top:10px"><input id="n_mesa" placeholder="Nombre de la mesa nueva" style="flex:1"><button class="primary" onclick="nuevaMesa()">Agregar mesa</button></div>
+  </div>
+  <div class="card" style="margin-top:12px">
+    <h2 class="sec">Google Sheets</h2>
+    <p class="muted" style="font-size:14px">Pegá aquí el enlace de la app web de tu hoja. Cada venta que se cierre se manda sola a la hoja cuando haya internet.</p>
+    <input id="c_sheets" value="${esc(S.config.sheetsUrl||'')}" placeholder="https://script.google.com/macros/s/.../exec" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <div class="row" style="margin-top:10px"><button class="primary" onclick="probarSheets()">Guardar y probar</button>
+    ${S.config.sheetsUrl?`<button onclick="S.config.sheetsUrl='';save();render()">Quitar enlace</button>`:''}</div>
   </div>
   <div class="card" style="margin-top:12px">
     <h2 class="sec">Respaldo</h2>

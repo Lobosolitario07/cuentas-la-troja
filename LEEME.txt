@@ -26,3 +26,8 @@ INSTALAR EN LA SUNMI
 CAMBIAR EL SISTEMA
 Si se actualiza cuentas-la-troja.html, se copia encima de www/index.html
 y se vuelve a compilar.
+
+VENTAS A GOOGLE SHEETS
+El código para la hoja está en apps-script/Codigo.gs. Los pasos para
+publicarlo están en el chat con Claude. El enlace que da Google se pega
+en Ajustes > Google Sheets, en la compu y en la Sunmi.
