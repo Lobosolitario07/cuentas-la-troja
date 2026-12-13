@@ -25,6 +25,8 @@
   header{background:var(--brand);color:#fff;display:flex;align-items:center;gap:8px;padding:10px 14px;position:sticky;top:0;z-index:5;flex-wrap:wrap}
   header h1{font-size:19px;margin:0 auto 0 0}
   header nav{display:flex;gap:6px;flex-wrap:wrap}
+  .syncdot{font-size:13px;vertical-align:middle;color:#cfd8dc}
+  .syncdot.ok{color:#7CFC8A}.syncdot.pend{color:#FFC14D}.syncdot.error{color:#FF7B7B}
   header nav button{background:transparent;color:#fff;border-color:rgba(255,255,255,.35);padding:7px 12px}
   header nav button.on{background:#fff;color:var(--brand);font-weight:600}
   main{padding:14px;max-width:1200px;margin:0 auto}
@@ -110,6 +112,7 @@
 <script>
 /* ============ Datos ============ */
 const KEY = 'latroja_cuentas_v1';
+var SYNC_LISTO = false;
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2,7);
 
 
@@ -172,7 +175,7 @@ function defaultState(){
 let S;
 try{ S = JSON.parse(localStorage.getItem(KEY)) || defaultState(); }
 catch(e){ S = defaultState(); }
-function save(){ try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){} }
+function save(){ try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){} if(SYNC_LISTO) programarPush(); }
 // Actualizaciones del menú sin borrar lo que ya editaron
 if(!S.menuVer){
   if(S.menu.every(i=>MENU_EJEMPLO.includes(i.nombre))) S.menu = menuLaTroja();
@@ -334,7 +337,7 @@ function render(){
   else if(vista==='menu') body = vMenu();
   else if(vista==='ventas') body = vVentas();
   else if(vista==='ajustes') body = vAjustes();
-  document.getElementById('app').innerHTML = `<header><h1>${esc(S.config.nombre)}</h1><nav>${nav}</nav></header>${VISTA_PREVIA?'<div class="aviso" style="margin:10px 14px 0">Vista previa: aquí no se imprime ni se descarga nada. Para usarlo en el restaurante, abrí el archivo descargado en Chrome.</div>':''}<main class="${vista==='cuenta'?'con-barra':''}">${body}</main>`;
+  document.getElementById('app').innerHTML = `<header><h1>${esc(S.config.nombre)}${(SYNC_LISTO&&syncActivo())?` <span id="syncDot" class="syncdot ${syncEstado}" title="${esc(syncTextoEstado())}">●</span>`:''}</h1><nav>${nav}</nav></header>${VISTA_PREVIA?'<div class="aviso" style="margin:10px 14px 0">Vista previa: aquí no se imprime ni se descarga nada. Para usarlo en el restaurante, abrí el archivo descargado en Chrome.</div>':''}<main class="${vista==='cuenta'?'con-barra':''}">${body}</main>`;
 }
 
 /* ============ Mesas ============ */
@@ -903,6 +906,7 @@ function vAjustes(){
       <button class="small danger" onclick="borrarMesa('${m.id}')">Borrar</button></td></tr>`).join('')}</tbody></table>
     <div class="row" style="margin-top:10px"><input id="n_mesa" placeholder="Nombre de la mesa nueva" style="flex:1"><button class="primary" onclick="nuevaMesa()">Agregar mesa</button></div>
   </div>
+  ${bloqueSync()}
   <div class="card" style="margin-top:12px">
     <h2 class="sec">Google Sheets</h2>
     <p class="muted" style="font-size:14px">Pegá aquí el enlace de la app web de tu hoja. Cada venta que se cierre se manda sola a la hoja cuando haya internet.</p>
@@ -999,6 +1003,242 @@ function dialogo(o){
   });
 }
 function confirmar(msg){ return dialogo({titulo:msg, ok:'Sí, seguir', peligro:true}).then(r=>!!r); }
+
+/* ============ Sincronizar aparatos (Firebase Realtime Database) ============ */
+const FB_URL_FIJA = '';   // dirección de la base de datos de La Troja
+const SYNC_KEY = 'latroja_sync_v1';
+const CONFIG_LOCAL = ['ancho','tiqueteGrueso'];   // ajustes propios de cada aparato
+let SY = {}; try{ SY = JSON.parse(localStorage.getItem(SYNC_KEY)) || {}; }catch(e){ SY = {}; }
+let syncEstado = '', syncES = null, syncConectado = false, syncTimer = null, syncReintento = null;
+let syncEnviando = false, syncOtraVez = false, syncRemoto = null, syncRenderPend = false;
+function syncGuardarSY(){ try{ localStorage.setItem(SYNC_KEY, JSON.stringify(SY)); }catch(e){} }
+function syncUrlBase(){ return String(FB_URL_FIJA || SY.url || '').trim().replace(/\/+$/,''); }
+function syncActivo(){ return !!(SY.on && SY.codigo && syncUrlBase()); }
+function syncRuta(){ return syncUrlBase()+'/locales/'+encodeURIComponent(SY.codigo)+'.json'; }
+function urlFirebaseValida(u){ return /^https:\/\/[a-z0-9-]+(\.firebaseio\.com|\.[a-z0-9-]+\.firebasedatabase\.app)\/?$/i.test(String(u||'').trim()); }
+function limpio(v){
+  if(Array.isArray(v)) return v.map(limpio);
+  if(v && typeof v==='object'){ const o={}; Object.keys(v).sort().forEach(k=>{ if(v[k]!==null && v[k]!==undefined) o[k]=limpio(v[k]); }); return o; }
+  return v;
+}
+function jsonLimpio(v){ return JSON.stringify(limpio(v)); }
+// Estado compartido como hojas: "menu/ID", "mesas/ID", "cuentas/MESA/abierta", "cuentas/MESA/items/ID", "config/CLAVE"
+function aplanar(st){
+  const f = {};
+  (st.menu||[]).forEach((m,i)=>{ f['menu/'+m.id] = jsonLimpio(Object.assign({}, m, {o:i})); });
+  (st.mesas||[]).forEach((m,i)=>{ f['mesas/'+m.id] = jsonLimpio(Object.assign({}, m, {o:i})); });
+  Object.keys(st.cuentas||{}).forEach(mid=>{
+    const c = st.cuentas[mid]; if(!c) return;
+    f['cuentas/'+mid+'/abierta'] = JSON.stringify(c.abierta||0);
+    if(c.poolInicio) f['cuentas/'+mid+'/poolInicio'] = JSON.stringify(c.poolInicio);
+    (c.items||[]).forEach((it,i)=>{ f['cuentas/'+mid+'/items/'+it.id] = jsonLimpio(Object.assign({}, it, {o:i})); });
+  });
+  Object.keys(st.config||{}).forEach(k=>{ const v=st.config[k]; if(!CONFIG_LOCAL.includes(k) && v!==undefined && v!==null) f['config/'+k] = JSON.stringify(v); });
+  return f;
+}
+function aplanarRemoto(R){
+  const f = {}; R = R || {};
+  ['menu','mesas'].forEach(sec=>{ const o=R[sec]||{}; Object.keys(o).forEach(id=>{ if(o[id]!=null && typeof o[id]==='object') f[sec+'/'+id] = jsonLimpio(o[id]); }); });
+  const cu = R.cuentas || {};
+  Object.keys(cu).forEach(mid=>{
+    const c = cu[mid]; if(!c || typeof c!=='object') return;
+    if(c.abierta!=null) f['cuentas/'+mid+'/abierta'] = JSON.stringify(c.abierta);
+    if(c.poolInicio) f['cuentas/'+mid+'/poolInicio'] = JSON.stringify(c.poolInicio);
+    const it = c.items || {};
+    Object.keys(it).forEach(id=>{ if(it[id]!=null && typeof it[id]==='object') f['cuentas/'+mid+'/items/'+id] = jsonLimpio(it[id]); });
+  });
+  const cf = R.config || {};
+  Object.keys(cf).forEach(k=>{ if(cf[k]!=null && !CONFIG_LOCAL.includes(k)) f['config/'+k] = JSON.stringify(cf[k]); });
+  return f;
+}
+function arbol(f){ const t={}; Object.keys(f).forEach(p=> ponerEn(t, p.split('/'), JSON.parse(f[p]))); return t; }
+function ponerEn(obj, ruta, val){
+  ruta = ruta.filter(Boolean); if(!ruta.length) return;
+  let o = obj;
+  for(let i=0;i<ruta.length-1;i++){ if(!o[ruta[i]] || typeof o[ruta[i]]!=='object') o[ruta[i]] = {}; o = o[ruta[i]]; }
+  if(val===null || val===undefined) delete o[ruta[ruta.length-1]]; else o[ruta[ruta.length-1]] = val;
+}
+function syncDiff(cur, base){
+  const d = {};
+  Object.keys(cur).forEach(p=>{ if(cur[p]!==base[p]) d[p] = cur[p]; });
+  Object.keys(base).forEach(p=>{ if(!(p in cur)) d[p] = null; });
+  return d;
+}
+function syncAplicar(f){
+  const menu=[], mesas=[], cuentas={}, config={};
+  Object.keys(f).forEach(p=>{
+    const v = JSON.parse(f[p]), a = p.split('/');
+    if(a[0]==='menu') menu.push(v);
+    else if(a[0]==='mesas') mesas.push(v);
+    else if(a[0]==='config') config[a[1]] = v;
+    else if(a[0]==='cuentas'){ const c = cuentas[a[1]] || (cuentas[a[1]] = {items:[]}); if(a[2]==='items') c.items.push(v); else c[a[2]] = v; }
+  });
+  const orden = (x,y)=> (Number(x.o)||0)-(Number(y.o)||0) || String(x.id).localeCompare(String(y.id));
+  const sinO = x=>{ const y=Object.assign({},x); delete y.o; return y; };
+  Object.values(cuentas).forEach(c=>{ c.items = c.items.sort(orden).map(sinO); if(!c.abierta) c.abierta = Date.now(); });
+  S.menu = menu.sort(orden).map(sinO);
+  S.mesas = mesas.sort(orden).map(sinO);
+  S.cuentas = cuentas;
+  Object.assign(S.config, config);
+}
+function syncSetEstado(e){
+  syncEstado = e;
+  const el = document.getElementById('syncDot'); if(!el) return;
+  el.className = 'syncdot '+e; el.title = syncTextoEstado();
+}
+function syncTextoEstado(){
+  return ({ok:'Sincronizado', conectando:'Conectando…', pend:'Sin conexión: los cambios se envían cuando vuelva', error:'No se pudo conectar con la base'})[syncEstado] || '';
+}
+function programarPush(){ if(!syncActivo()) return; clearTimeout(syncTimer); syncTimer = setTimeout(syncPush, 250); }
+async function syncPush(){
+  if(!syncActivo()) return;
+  if(syncEnviando){ syncOtraVez = true; return; }
+  const base = SY.base || {}, d = syncDiff(aplanar(S), base), rutas = Object.keys(d);
+  if(!rutas.length){ if(syncEstado==='pend' && syncConectado) syncSetEstado('ok'); return; }
+  const cuerpo = {}; rutas.forEach(p=> cuerpo[p] = d[p]===null ? null : JSON.parse(d[p]));
+  syncEnviando = true;
+  try{
+    const r = await fetch(syncRuta()+'?print=silent', {method:'PATCH', body:JSON.stringify(cuerpo)});
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    const b = SY.base || {};
+    rutas.forEach(p=>{ if(d[p]===null) delete b[p]; else b[p] = d[p]; });
+    SY.base = b; syncGuardarSY();
+    syncSetEstado(syncConectado ? 'ok' : 'conectando');
+  }catch(e){
+    syncSetEstado('pend');
+    clearTimeout(syncReintento); syncReintento = setTimeout(syncPush, 15000);
+  }finally{
+    syncEnviando = false;
+    if(syncOtraVez){ syncOtraVez = false; programarPush(); }
+  }
+}
+function syncCerrar(){ if(syncES){ try{ syncES.close(); }catch(e){} } syncES = null; syncConectado = false; }
+function syncConectar(){
+  syncCerrar();
+  if(!syncActivo()){ syncSetEstado(''); return; }
+  if(typeof EventSource==='undefined'){ syncSetEstado('error'); return; }
+  syncSetEstado('conectando');
+  const es = new EventSource(syncRuta());
+  syncES = es;
+  const manejar = tipo => ev => {
+    if(es!==syncES) return;
+    let m; try{ m = JSON.parse(ev.data); }catch(e){ return; }
+    if(m && typeof m.path==='string') syncEvento(tipo, m.path, m.data);
+  };
+  es.addEventListener('put', manejar('put'));
+  es.addEventListener('patch', manejar('patch'));
+  es.addEventListener('cancel', ()=>{ if(es===syncES){ syncCerrar(); syncSetEstado('error'); } });
+  es.onerror = ()=>{ if(es!==syncES) return; syncConectado = false; syncSetEstado('pend'); };
+}
+function syncEvento(tipo, path, data){
+  const ruta = path.split('/').filter(Boolean);
+  if(tipo==='put' && !ruta.length) syncRemoto = (data && typeof data==='object') ? data : {};
+  else{
+    if(!syncRemoto) syncRemoto = {};
+    if(tipo==='put') ponerEn(syncRemoto, ruta, data);
+    else Object.keys(data||{}).forEach(k=> ponerEn(syncRemoto, ruta.concat(k.split('/')), data[k]));
+  }
+  syncConectado = true;
+  syncFusionar();
+}
+function syncFusionar(){
+  const remoto = aplanarRemoto(syncRemoto);
+  const actual = aplanar(S);
+  const pend = syncDiff(actual, SY.base || {});
+  const nuevo = Object.assign({}, remoto);
+  Object.keys(pend).forEach(p=>{ if(pend[p]===null) delete nuevo[p]; else nuevo[p] = pend[p]; });
+  SY.base = remoto; syncGuardarSY();
+  const cambio = Object.keys(syncDiff(nuevo, actual)).length > 0;
+  if(cambio){ syncAplicar(nuevo); try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){} syncRefrescar(); }
+  if(Object.keys(syncDiff(aplanar(S), remoto)).length) programarPush(); else syncSetEstado('ok');
+}
+function syncRefrescar(){
+  const ae = document.activeElement;
+  if(document.getElementById('modal') || (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName))){ syncRenderPend = true; return; }
+  syncRenderPend = false; render();
+}
+setInterval(()=>{ if(syncRenderPend) syncRefrescar(); }, 1500);
+setInterval(()=>{
+  if(!syncActivo()) return;
+  if(!syncES || syncES.readyState===2) syncConectar();
+  programarPush();
+}, 30000);
+window.addEventListener('online', ()=>{ if(!syncActivo()) return; if(!syncES || syncES.readyState===2) syncConectar(); programarPush(); });
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible' && syncActivo()){ if(!syncES || syncES.readyState!==1) syncConectar(); programarPush(); } });
+
+function nuevoCodigo(){
+  const abc = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789', n = new Uint8Array(12);
+  (window.crypto||window.msCrypto).getRandomValues(n);
+  const s = Array.from(n, x=> abc[x % abc.length]).join('');
+  return s.slice(0,4)+'-'+s.slice(4,8)+'-'+s.slice(8);
+}
+function normalizarCodigo(t){
+  const s = String(t||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+  return s.length===12 ? s.slice(0,4)+'-'+s.slice(4,8)+'-'+s.slice(8) : '';
+}
+function syncLeerUrl(){
+  if(FB_URL_FIJA) return FB_URL_FIJA.replace(/\/+$/,'');
+  const el = document.getElementById('sy_url'); const u = String(el ? el.value : (SY.url||'')).trim().replace(/\/+$/,'');
+  if(!urlFirebaseValida(u)){ toast('Pegá la dirección de la base de Firebase (termina en firebaseio.com)'); return ''; }
+  return u;
+}
+async function syncCrear(){
+  const url = syncLeerUrl(); if(!url) return;
+  if(!await dialogo({titulo:'Crear código del local', texto:'Este aparato va a subir su menú, mesas, ajustes y cuentas abiertas. Hacelo solo en el primer aparato; en los demás usá "Conectar con un código".', ok:'Crear código'})) return;
+  const codigo = nuevoCodigo(), f = aplanar(S);
+  try{
+    const r = await fetch(url+'/locales/'+codigo+'.json?print=silent', {method:'PUT', body:JSON.stringify(arbol(f))});
+    if(!r.ok) throw new Error(r.status===401||r.status===403 ? 'la base no dio permiso (revisá las reglas)' : 'HTTP '+r.status);
+  }catch(e){ toast('No se pudo conectar con la base: '+((e&&e.message)||e)); return; }
+  SY = {url: FB_URL_FIJA ? undefined : url, codigo, on:true, base:f};
+  syncGuardarSY(); syncRemoto = arbol(f); syncConectar(); render();
+  dialogo({titulo:'Código del local', texto:'Escribí este código en los demás aparatos, en Ajustes > Sincronizar aparatos: '+codigo, ok:'Listo'});
+}
+async function syncUnirse(){
+  const url = syncLeerUrl(); if(!url) return;
+  const codigo = normalizarCodigo((document.getElementById('sy_codigo')||{}).value);
+  if(!codigo) return toast('El código tiene 12 letras y números, por ejemplo ABCD-EFGH-JKMN');
+  if(!await dialogo({titulo:'Conectar este aparato', texto:'El menú, las mesas, los ajustes y las cuentas abiertas de este aparato se reemplazan por los del local. Las ventas ya cerradas de este aparato no se tocan.', ok:'Conectar'})) return;
+  let datos;
+  try{
+    const r = await fetch(url+'/locales/'+codigo+'.json');
+    if(!r.ok) throw new Error(r.status===401||r.status===403 ? 'la base no dio permiso (revisá las reglas)' : 'HTTP '+r.status);
+    datos = await r.json();
+  }catch(e){ toast('No se pudo conectar con la base: '+((e&&e.message)||e)); return; }
+  if(!datos || !datos.menu) return toast('No encontré ese código. Revisá que esté bien escrito.');
+  const f = aplanarRemoto(datos);
+  SY = {url: FB_URL_FIJA ? undefined : url, codigo, on:true, base:f};
+  syncGuardarSY(); syncRemoto = datos; syncAplicar(f);
+  try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){}
+  syncConectar(); render(); toast('Listo, este aparato ya está conectado');
+}
+async function syncDesconectar(){
+  if(!await dialogo({titulo:'Desconectar este aparato', texto:'Este aparato deja de recibir y enviar cambios. Lo que tiene ahorita se queda guardado aquí.', ok:'Desconectar', peligro:true})) return;
+  syncCerrar(); clearTimeout(syncTimer); clearTimeout(syncReintento);
+  SY = SY.url ? {url:SY.url} : {}; syncGuardarSY(); syncSetEstado(''); render();
+}
+function bloqueSync(){
+  if(syncActivo()) return `<div class="card" style="margin-top:12px">
+    <h2 class="sec">Sincronizar aparatos</h2>
+    <p style="margin:0 0 6px">Código del local: <b style="font-size:18px;letter-spacing:1px">${esc(SY.codigo)}</b></p>
+    <p class="muted" style="font-size:14px;margin:0 0 6px">Estado: ${esc(syncTextoEstado()||'Conectando…')}</p>
+    <p class="muted" style="font-size:14px">Las mesas, el menú y los ajustes se comparten con los aparatos que tengan este código. Las ventas cerradas de cada aparato se quedan en ese aparato y se mandan a la hoja de Google.</p>
+    <div class="row"><button class="danger" onclick="syncDesconectar()">Desconectar este aparato</button></div>
+  </div>`;
+  return `<div class="card" style="margin-top:12px">
+    <h2 class="sec">Sincronizar aparatos</h2>
+    <p class="muted" style="font-size:14px">Para que las mesas, el menú y los ajustes se compartan entre la Sunmi, los celulares y la compu. Ocupa internet.</p>
+    ${FB_URL_FIJA?'':`<label>Dirección de la base de Firebase</label><input id="sy_url" value="${esc(SY.url||'')}" placeholder="https://....firebaseio.com" autocapitalize="off" autocorrect="off" spellcheck="false">`}
+    <label>Código del local (si ya lo creaste en otro aparato)</label>
+    <input id="sy_codigo" placeholder="ABCD-EFGH-JKMN" autocapitalize="characters" autocorrect="off" spellcheck="false">
+    <div class="row" style="margin-top:10px">
+      <button class="primary" onclick="syncUnirse()">Conectar con un código</button>
+      <button onclick="syncCrear()">Crear código (primer aparato)</button>
+    </div>
+  </div>`;
+}
+SYNC_LISTO = true;
+if(syncActivo()) syncConectar();
 
 render();
 window.__appOK = true;
