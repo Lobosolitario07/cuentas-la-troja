@@ -807,11 +807,28 @@ function vVentasApp(){
     <p class="muted" style="font-size:14px">Hay <b>${pend}</b> venta(s) sin enviar. Mandá el archivo a la compu (por WhatsApp, Drive o correo) y ahí lo cargás en Ventas con "Cargar ventas de la Sunmi".</p>
     <button class="primary" onclick="enviarVentas()" ${pend?'':'disabled'}>Enviar ventas</button>
   </div>
+  ${resumenHoyApp(vs)}
   <div class="card" style="margin-top:12px">
     <h2 class="sec">Cuentas de hoy</h2>
     ${vs.length?`<table><tbody>${vs.map(v=>`<tr><td>${numVenta(v)}</td><td>${hora(v.fecha)}</td><td>${esc(v.mesa)}</td>
       <td class="num"><button class="small" onclick="reimprimir('${v.id}')">Reimprimir</button></td></tr>`).join('')}</tbody></table>`:'<div class="empty">Todavía no hay cuentas cerradas hoy.</div>'}
   </div>`;
+}
+function resumenHoyApp(vs){
+  if(!vs.length) return '';
+  const porMetodo = {}; vs.forEach(v=>porMetodo[v.metodo]=(porMetodo[v.metodo]||0)+v.total);
+  const prods = {}; vs.forEach(v=>v.items.forEach(i=>{ prods[i.nombre]=prods[i.nombre]||{cant:0,monto:0}; prods[i.nombre].cant+=i.cant; prods[i.nombre].monto+=i.precio*i.cant; }));
+  const top = Object.entries(prods).sort((a,b)=>b[1].cant-a[1].cant).slice(0,10);
+  return `<div class="card" style="margin-top:12px">
+    <h2 class="sec">Hoy</h2>
+    <div class="totales">
+      <div><span>Cuentas cerradas</span><b>${vs.length}</b></div>
+      ${Object.entries(porMetodo).map(([k,v])=>`<div><span>${esc(k)}</span><span>${fmt(v)}</span></div>`).join('')}
+      <div class="gran"><span>Total vendido</span><span>${fmt(vs.reduce((a,v)=>a+v.total,0))}</span></div>
+    </div>
+  </div>
+  <div class="card" style="margin-top:12px"><h2 class="sec">Lo más vendido hoy</h2><table><tbody>${
+    top.map(([n,d])=>`<tr><td>${esc(n)}</td><td class="num">${d.cant}</td><td class="num">${fmt(d.monto)}</td></tr>`).join('')}</tbody></table></div>`;
 }
 function vVentas(){
   if(EN_APP) return vVentasApp();
@@ -1282,7 +1299,7 @@ async function syncUnirse(){
   const url = syncLeerUrl(); if(!url) return;
   const codigo = normalizarCodigo((document.getElementById('sy_codigo')||{}).value);
   if(!codigo) return toast('El código tiene 12 letras y números, por ejemplo ABCD-EFGH-JKMN');
-  if(!await dialogo({titulo:'Conectar este aparato', texto:'El menú, las mesas, los ajustes y las cuentas abiertas de este aparato se reemplazan por los del local. Las ventas ya cerradas de este aparato se suben y se comparten con los demás.', ok:'Conectar'})) return;
+  if(!await dialogo({titulo:'Conectar este aparato', texto:'Las mesas, los ajustes y las cuentas abiertas de este aparato se reemplazan por los del local. El menú queda el del local, y los productos que solo tenga este aparato se le suman. Las ventas ya cerradas de este aparato se suben y se comparten con los demás.', ok:'Conectar'})) return;
   let datos;
   try{
     const r = await fetch(url+'/locales/'+codigo+'.json');
@@ -1291,10 +1308,20 @@ async function syncUnirse(){
   }catch(e){ toast('No se pudo conectar con la base: '+((e&&e.message)||e)); return; }
   if(!datos || !datos.menu) return toast('No encontré ese código. Revisá que esté bien escrito.');
   const f = aplanarRemoto(datos);
+  const menuLocal = S.menu.slice();
   SY = {url: FB_URL_FIJA ? undefined : url, codigo, on:true, base:f};
   syncGuardarSY(); syncRemoto = datos; syncAplicar(f);
+  // Los productos que solo tenía este aparato se suman al menú del local
+  const clave = n => String(n||'').trim().toLowerCase();
+  const nombres = new Set(S.menu.map(i=>clave(i.nombre)));
+  const ids = new Set(S.menu.map(i=>i.id));
+  // Solo cuentan los productos que se agregaron a mano (no los que trae la app de fábrica)
+  const deFabrica = new Set(menuLaTroja().map(i=>clave(i.nombre)).concat((typeof MENU_EJEMPLO!=='undefined'?MENU_EJEMPLO:[]).map(clave)));
+  const extra = menuLocal.filter(i=>!nombres.has(clave(i.nombre)) && !deFabrica.has(clave(i.nombre)));
+  extra.forEach(i=>{ const n = Object.assign({}, i); if(ids.has(n.id)) n.id = uid(); S.menu.push(n); });
   try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){}
-  syncConectar(); programarPush(); render(); toast('Listo, este aparato ya está conectado');
+  syncConectar(); programarPush(); render();
+  toast(extra.length ? 'Listo, conectado. Se sumaron '+extra.length+' producto(s) de este aparato al menú' : 'Listo, este aparato ya está conectado');
 }
 async function syncDesconectar(){
   if(!await dialogo({titulo:'Desconectar este aparato', texto:'Este aparato deja de recibir y enviar cambios. Lo que tiene ahorita se queda guardado aquí.', ok:'Desconectar', peligro:true})) return;
