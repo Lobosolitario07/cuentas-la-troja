@@ -1021,7 +1021,7 @@ function dialogo(o){
 function confirmar(msg){ return dialogo({titulo:msg, ok:'Sí, seguir', peligro:true}).then(r=>!!r); }
 
 /* ============ Sincronizar aparatos (Firebase Realtime Database) ============ */
-const FB_URL_FIJA = '';   // dirección de la base de datos de La Troja
+const FB_URL_FIJA = 'https://la-troja-86ef2-default-rtdb.firebaseio.com';   // dirección de la base de datos de La Troja
 const SYNC_KEY = 'latroja_sync_v1';
 const CONFIG_LOCAL = ['ancho','tiqueteGrueso'];   // ajustes propios de cada aparato
 let SY = {}; try{ SY = JSON.parse(localStorage.getItem(SYNC_KEY)) || {}; }catch(e){ SY = {}; }
