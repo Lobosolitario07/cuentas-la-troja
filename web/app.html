@@ -1059,6 +1059,7 @@ const SYNC_KEY = 'latroja_sync_v1';
 const CONFIG_LOCAL = ['ancho','tiqueteGrueso'];   // ajustes propios de cada aparato
 let SY = {}; try{ SY = JSON.parse(localStorage.getItem(SYNC_KEY)) || {}; }catch(e){ SY = {}; }
 let syncEstado = '', syncES = null, syncConectado = false, syncTimer = null, syncReintento = null;
+let syncUltErr = '', syncLento = false, syncLentoT = null, syncErrES = 0;
 let syncEnviando = false, syncOtraVez = false, syncRemoto = null, syncRenderPend = false;
 function syncGuardarSY(){ try{ localStorage.setItem(SYNC_KEY, JSON.stringify(SY)); }catch(e){} }
 function syncUrlBase(){ return String(FB_URL_FIJA || SY.url || '').trim().replace(/\/+$/,''); }
@@ -1136,9 +1137,12 @@ function syncSetEstado(e){
   el.className = 'syncdot '+e; el.title = syncTextoEstado();
 }
 function syncTextoEstado(){
-  return ({ok:'Sincronizado', conectando:'Conectando…', pend:'Sin conexión: los cambios se envían cuando vuelva', error:'No se pudo conectar con la base'})[syncEstado] || '';
+  const t = ({ok:'Sincronizado', conectando:'Conectando…', pend:'Sin conexión: los cambios se envían cuando vuelva', error:'No se pudo conectar con la base'})[syncEstado] || '';
+  if(syncEstado==='ok' && syncLento) return t+' (revisa cada 5 segundos)';
+  if((syncEstado==='pend' || syncEstado==='error') && syncUltErr) return t+'. Detalle: '+syncUltErr;
+  return t;
 }
-function programarPush(){ if(!syncActivo()) return; clearTimeout(syncTimer); syncTimer = setTimeout(syncPush, 250); }
+function programarPush(){ if(!syncActivo() || syncTimer) return; syncTimer = setTimeout(()=>{ syncTimer = null; syncPush(); }, 250); }
 async function syncPush(){
   if(!syncActivo()) return;
   syncPushVentas();
@@ -1149,12 +1153,14 @@ async function syncPush(){
   syncEnviando = true;
   try{
     const r = await fetch(syncRuta()+'?print=silent', {method:'PATCH', body:JSON.stringify(cuerpo)});
-    if(!r.ok) throw new Error('HTTP '+r.status);
+    if(!r.ok){ let tx=''; try{ tx = await r.text(); }catch(e){} throw new Error('HTTP '+r.status+(tx?' '+tx.slice(0,120):'')); }
     const b = SY.base || {};
     rutas.forEach(p=>{ if(d[p]===null) delete b[p]; else b[p] = d[p]; });
     SY.base = b; syncGuardarSY();
+    if(/^envío/.test(syncUltErr)) syncUltErr = '';
     syncSetEstado(syncConectado ? 'ok' : 'conectando');
   }catch(e){
+    syncUltErr = 'envío: '+((e&&e.message)||e);
     syncSetEstado('pend');
     clearTimeout(syncReintento); syncReintento = setTimeout(syncPush, 15000);
   }finally{
@@ -1162,7 +1168,33 @@ async function syncPush(){
     if(syncOtraVez){ syncOtraVez = false; programarPush(); }
   }
 }
-function syncCerrar(){ if(syncES){ try{ syncES.close(); }catch(e){} } syncES = null; syncConectado = false; if(syncESv){ try{ syncESv.close(); }catch(e){} } syncESv = null; }
+function syncCerrar(){ if(syncES){ try{ syncES.close(); }catch(e){} } syncES = null; syncConectado = false; if(syncESv){ try{ syncESv.close(); }catch(e){} } syncESv = null; clearInterval(syncLentoT); syncLentoT = null; }
+// Si la conexión en vivo no funciona en este aparato, se revisa la base cada pocos segundos
+function syncModoLento(motivo){
+  if(syncES){ try{ syncES.close(); }catch(e){} syncES = null; }
+  if(syncESv){ try{ syncESv.close(); }catch(e){} syncESv = null; }
+  syncLento = true; if(motivo) syncUltErr = motivo;
+  clearInterval(syncLentoT); let n = 0;
+  const leer = async ()=>{
+    if(!syncActivo()) return;
+    try{
+      const r = await fetch(syncRuta());
+      if(!r.ok){ let tx=''; try{ tx = await r.text(); }catch(e){} throw new Error('HTTP '+r.status+(tx?' '+tx.slice(0,120):'')); }
+      const d = await r.json();
+      if(/^lectura/.test(syncUltErr) || /^conexión/.test(syncUltErr)) syncUltErr = '';
+      syncEvento('put', '/', d);
+      if(n++ % 4 === 0){
+        const rv = await fetch(syncUrlVentasLeer());
+        if(rv.ok){ syncVR = (await rv.json()) || {}; syncFusionarVentas(); }
+      }
+    }catch(e){ syncConectado = false; syncUltErr = 'lectura: '+((e&&e.message)||e); syncSetEstado('pend'); }
+  };
+  leer(); syncLentoT = setInterval(leer, 5000);
+}
+function syncUrlVentasLeer(){
+  const desde = diaKey(Date.now() - 86400000);
+  return syncRutaVentas() + (EN_APP ? '?orderBy='+encodeURIComponent('"$key"')+'&startAt='+encodeURIComponent('"'+desde+'"') : '');
+}
 /* Ventas: solo se agregan (cada una con su id). Se guardan por día en "CODIGO-ventas". */
 let syncESv = null, syncVR = {}, syncVEnviando = false;
 function syncRutaVentas(){ return syncUrlBase()+'/locales/'+encodeURIComponent(SY.codigo+'-ventas')+'.json'; }
@@ -1183,10 +1215,9 @@ async function syncPushVentas(){
   finally{ syncVEnviando = false; }
 }
 function syncConectarVentas(){
-  const desde = diaKey(Date.now() - 86400000);
   syncVR = {};
   // La Sunmi solo baja los últimos 2 días; la compu baja todas las ventas compartidas.
-  const es = new EventSource(syncRutaVentas() + (EN_APP ? '?orderBy='+encodeURIComponent('"$key"')+'&startAt='+encodeURIComponent('"'+desde+'"') : ''));
+  const es = new EventSource(syncUrlVentasLeer());
   syncESv = es;
   const manejar = tipo => ev => {
     if(es!==syncESv) return;
@@ -1216,8 +1247,10 @@ function syncFusionarVentas(){
 function syncConectar(){
   syncCerrar();
   if(!syncActivo()){ syncSetEstado(''); return; }
-  if(typeof EventSource==='undefined'){ syncSetEstado('error'); return; }
+  if(syncLento){ syncModoLento(); return; }
+  if(typeof EventSource==='undefined'){ syncModoLento('este aparato no tiene conexión en vivo'); return; }
   syncSetEstado('conectando');
+  syncErrES = 0;
   const es = new EventSource(syncRuta());
   syncES = es;
   const manejar = tipo => ev => {
@@ -1227,8 +1260,15 @@ function syncConectar(){
   };
   es.addEventListener('put', manejar('put'));
   es.addEventListener('patch', manejar('patch'));
-  es.addEventListener('cancel', ()=>{ if(es===syncES){ syncCerrar(); syncSetEstado('error'); } });
-  es.onerror = ()=>{ if(es!==syncES) return; syncConectado = false; syncSetEstado('pend'); };
+  es.addEventListener('cancel', ()=>{ if(es===syncES){ syncCerrar(); syncUltErr = 'la base no dio permiso (revisá las reglas)'; syncSetEstado('error'); } });
+  es.onerror = ()=>{
+    if(es!==syncES) return;
+    syncConectado = false; syncErrES++;
+    if(!syncUltErr) syncUltErr = 'conexión en vivo';
+    syncSetEstado('pend');
+    // Si falla varias veces seguidas (o se cierra), se pasa a revisar cada 5 segundos
+    if(es.readyState===2 || syncErrES>=3) syncModoLento('conexión en vivo no disponible en este aparato');
+  };
   syncConectarVentas();
 }
 function syncEvento(tipo, path, data){
@@ -1239,7 +1279,8 @@ function syncEvento(tipo, path, data){
     if(tipo==='put') ponerEn(syncRemoto, ruta, data);
     else Object.keys(data||{}).forEach(k=> ponerEn(syncRemoto, ruta.concat(k.split('/')), data[k]));
   }
-  syncConectado = true;
+  syncConectado = true; syncErrES = 0;
+  if(/^conexión/.test(syncUltErr) && !syncLento) syncUltErr = '';
   syncFusionar();
 }
 function syncFusionar(){
@@ -1261,11 +1302,11 @@ function syncRefrescar(){
 setInterval(()=>{ if(syncRenderPend) syncRefrescar(); }, 1500);
 setInterval(()=>{
   if(!syncActivo()) return;
-  if(!syncES || syncES.readyState===2 || !syncESv || syncESv.readyState===2) syncConectar();
+  if(!syncLento && (!syncES || syncES.readyState===2 || !syncESv || syncESv.readyState===2)) syncConectar();
   programarPush();
 }, 30000);
-window.addEventListener('online', ()=>{ if(!syncActivo()) return; if(!syncES || syncES.readyState===2) syncConectar(); programarPush(); });
-document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible' && syncActivo()){ if(!syncES || syncES.readyState!==1) syncConectar(); programarPush(); } });
+window.addEventListener('online', ()=>{ if(!syncActivo()) return; if(!syncLento && (!syncES || syncES.readyState===2)) syncConectar(); programarPush(); });
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible' && syncActivo()){ if(!syncLento && (!syncES || syncES.readyState!==1)) syncConectar(); programarPush(); } });
 
 function nuevoCodigo(){
   const abc = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789', n = new Uint8Array(12);
@@ -1325,7 +1366,7 @@ async function syncUnirse(){
 }
 async function syncDesconectar(){
   if(!await dialogo({titulo:'Desconectar este aparato', texto:'Este aparato deja de recibir y enviar cambios. Lo que tiene ahorita se queda guardado aquí.', ok:'Desconectar', peligro:true})) return;
-  syncCerrar(); clearTimeout(syncTimer); clearTimeout(syncReintento);
+  syncCerrar(); clearTimeout(syncTimer); syncTimer = null; clearTimeout(syncReintento);
   SY = SY.url ? {url:SY.url} : {}; syncGuardarSY(); syncSetEstado(''); render();
 }
 function bloqueSync(){
