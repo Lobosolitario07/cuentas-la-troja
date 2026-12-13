@@ -161,7 +161,9 @@ function defaultState(){
       servicio:true,
       servicioPct:10,
       poolHora:1000,
-      poolFraccion:1
+      poolFraccion:1,
+      ivaModo:'incluido',
+      redondeo:5
     },
     mesas,
     menu:menuLaTroja(),
@@ -193,6 +195,7 @@ if(!S.mesasVer){
   if(!S.mesas.some(m=>m.tipo==='pool')) S.mesas.push({id:uid(), nombre:'Pool', tipo:'pool'});
   S.mesasVer = 1;
 }
+if(S.config.redondeo===undefined){ S.config.redondeo = 5; if(!S.config.ivaModo) S.config.ivaModo = S.config.incluyeIva===false ? 'no' : 'incluido'; }
 save();
 const VISTA_PREVIA = (()=>{ try{ return window.self !== window.top; }catch(e){ return true; } })();
 /* App Android (Sunmi): impresora interna y archivos */
@@ -287,16 +290,29 @@ function calcular(items, sinServ){
   const c = S.config;
   const bruto = items.reduce((a,i)=>a+i.precio*i.cant,0);
   const brutoServ = sinServ ? 0 : items.filter(i=>!i.sinServicio).reduce((a,i)=>a+i.precio*i.cant,0);
-  const ivaF = (Number(c.iva)||0)/100;
+  const modo = ivaModo(), ivaF = modo==='no' ? 0 : (Number(c.iva)||0)/100;
   let base, iva;
-  if(c.incluyeIva){ base = bruto/(1+ivaF); iva = bruto-base; }
+  if(modo==='incluido'){ base = bruto/(1+ivaF); iva = bruto-base; }
   else { base = bruto; iva = bruto*ivaF; }
-  const baseServ = c.incluyeIva ? brutoServ/(1+ivaF) : brutoServ;
+  const baseServ = modo==='incluido' ? brutoServ/(1+ivaF) : brutoServ;
   const servicio = c.servicio ? baseServ*(Number(c.servicioPct)||0)/100 : 0;
-  const total = Math.round(base+iva+servicio);
+  const exacto = base+iva+servicio, r = Number(c.redondeo)||0;
+  const total = r>1 ? Math.ceil(Math.round(exacto*100)/100/r)*r : Math.round(exacto);
   return {bruto, base, iva, servicio, total};
 }
 function mesaObj(id){ return S.mesas.find(x=>x.id===id); }
+function ivaModo(){ const c=S.config; return c.ivaModo || (c.incluyeIva===false ? 'sumar' : 'incluido'); }
+// Líneas de totales: [texto, monto]. Suman exactamente el total.
+function lineasTotales(t){
+  const modo = ivaModo(), L = [];
+  const b = Math.round(t.base), i = Math.round(t.iva), sv = Math.round(t.servicio);
+  if(modo==='no'){ if(sv) L.push(['Subtotal', b]); }
+  else { L.push(['Subtotal sin IVA', b]); L.push(['IVA '+S.config.iva+'%', i]); }
+  if(sv) L.push(['Servicio '+S.config.servicioPct+'%', sv]);
+  const red = t.total - (b + (modo==='no'?0:i) + sv);
+  if(red) L.push(['Redondeo', red]);
+  return L;
+}
 function calcMesa(id, items){ const m=mesaObj(id); return calcular(items, m && m.sinServicio); }
 
 /* ============ Pool ============ */
@@ -410,9 +426,7 @@ function vCuenta(){
       ${items.length ? `<table><thead><tr><th>Producto</th><th>Cant.</th><th class="num">Monto</th></tr></thead><tbody>${filas}</tbody></table>
         <p class="muted" style="font-size:13px;margin:6px 0">Tocá el nombre de un producto para agregarle una nota.</p>` : `<div class="empty">Cuenta vacía. Tocá productos para agregarlos.</div>`}
       <div class="totales" style="margin-top:8px">
-        <div><span>Subtotal (sin IVA)</span><span>${fmt(t.base)}</span></div>
-        <div><span>IVA ${S.config.iva}%</span><span>${fmt(t.iva)}</span></div>
-        ${t.servicio?`<div><span>Servicio ${S.config.servicioPct}%</span><span>${fmt(t.servicio)}</span></div>`:''}
+        ${lineasTotales(t).map(([k,v])=>`<div><span>${esc(k)}</span><span>${fmt(v)}</span></div>`).join('')}
         <div class="gran"><span>Total</span><span>${fmt(t.total)}</span></div>
       </div>
       ${enJuego?'<p class="muted" style="font-size:13px;margin:6px 0">El tiempo de pool se suma cuando lo desocupen.</p>':''}
@@ -564,7 +578,7 @@ function modalParte(){
     <table><tbody>${c.items.map(i=>`<tr><td>${esc(i.nombre)}${i.nota?`<span class="nota">${esc(i.nota)}</span>`:''}<br><small class="muted">${fmt(i.precio)} c/u · hay ${i.cant}</small></td>
       <td><div class="qty"><button onclick="selParte('${i.id}',-1)">−</button><b>${parte.sel[i.id]||0}</b><button onclick="selParte('${i.id}',1)">+</button></div></td></tr>`).join('')}</tbody></table>
     <div class="totales" style="margin-top:8px">
-      ${t.servicio?`<div><span>Servicio ${S.config.servicioPct}%</span><span>${fmt(t.servicio)}</span></div>`:''}
+      ${lineasTotales(t).filter(([k])=>/^Servicio|^Redondeo/.test(k)).map(([k,v])=>`<div><span>${esc(k)}</span><span>${fmt(v)}</span></div>`).join('')}
       <div class="gran"><span>Paga</span><span>${fmt(t.total)}</span></div></div>
     <label>Forma de pago</label>
     <div class="pagos">${['Efectivo','Tarjeta','SINPE Móvil'].map(p=>`<button class="${parte.metodo===p?'on':''}" onclick="parte.metodo='${p}';modalParte()">${p}</button>`).join('')}</div>
@@ -613,9 +627,7 @@ function encabezadoTicket(){
 }
 function bloqueTotales(t){
   return `<table>
-    <tr><td>Subtotal sin IVA</td><td class="r">${fmt(t.base)}</td></tr>
-    <tr><td>IVA ${S.config.iva}%</td><td class="r">${fmt(t.iva)}</td></tr>
-    ${t.servicio?`<tr><td>Servicio ${S.config.servicioPct}%</td><td class="r">${fmt(t.servicio)}</td></tr>`:''}
+    ${lineasTotales(t).map(([k,v])=>`<tr><td>${esc(k)}</td><td class="r">${fmt(v)}</td></tr>`).join('')}
     <tr><td class="b big">TOTAL</td><td class="r b big">${fmt(t.total)}</td></tr></table>`;
 }
 function imprimirPrecuenta(){
@@ -733,7 +745,7 @@ function vMenu(){
       <button class="primary" onclick="nuevoProd()">Agregar</button>
     </div>
     <datalist id="catlist">${cats.map(k=>`<option value="${esc(k)}">`).join('')}</datalist>
-    <p class="muted" style="font-size:14px">Para opciones (papas fritas o salteadas, sabor del batido) usá la nota del producto en la cuenta. Los precios se ponen ${S.config.incluyeIva?'<b>con IVA incluido</b>, como en la carta':'<b>sin IVA</b>'} (se cambia en Ajustes).</p>
+    <p class="muted" style="font-size:14px">Para opciones (papas fritas o salteadas, sabor del batido) usá la nota del producto en la cuenta. ${ivaModo()==='incluido'?'Los precios se ponen <b>con IVA incluido</b>, como en la carta':ivaModo()==='sumar'?'Los precios se ponen <b>sin IVA</b> y el IVA se suma al cobrar':'No se cobra IVA'} (se cambia en Ajustes).</p>
   </div>
   <div class="card" style="margin-top:12px">
     <h2 class="sec">Menú (${S.menu.length} productos)</h2>
@@ -882,7 +894,10 @@ function vAjustes(){
       <div><label>Letra del tiquete (Sunmi)</label><select id="c_grueso"><option value="1" ${c.tiqueteGrueso!==false?'selected':''}>Gruesa (más oscura)</option><option value="0" ${c.tiqueteGrueso===false?'selected':''}>Normal</option></select></div>
       <div><label>IVA %</label><input id="c_iva" type="number" value="${c.iva}"></div>
     </div>
-    <label><input type="checkbox" id="c_incl" ${c.incluyeIva?'checked':''} style="width:auto"> Los precios del menú ya incluyen IVA</label>
+    <div class="two">
+      <div><label>IVA</label><select id="c_ivamodo">${[['incluido','Ya viene incluido en los precios'],['sumar','Sumarlo al precio al cobrar'],['no','No cobrar IVA']].map(([v,t])=>`<option value="${v}" ${ivaModo()===v?'selected':''}>${t}</option>`).join('')}</select></div>
+      <div><label>Redondear el total hacia arriba</label><select id="c_redondeo">${[[0,'No redondear'],[5,'A ₡5 (termina en 0 o 5)'],[10,'A ₡10'],[50,'A ₡50'],[100,'A ₡100']].map(([v,t])=>`<option value="${v}" ${(Number(c.redondeo)||0)===v?'selected':''}>${t}</option>`).join('')}</select></div>
+    </div>
     <div class="two">
       <div><label><input type="checkbox" id="c_serv" ${c.servicio?'checked':''} style="width:auto"> Cobrar servicio</label></div>
       <div><label>Servicio %</label><input id="c_servp" type="number" value="${c.servicioPct}"></div>
@@ -936,7 +951,8 @@ function guardarAjustes(){
   c.ancho=Number(document.getElementById('c_ancho').value);
   c.tiqueteGrueso = document.getElementById('c_grueso').value!=='0';
   c.iva=Number(document.getElementById('c_iva').value)||0;
-  c.incluyeIva=document.getElementById('c_incl').checked;
+  c.ivaModo=document.getElementById('c_ivamodo').value; c.incluyeIva = c.ivaModo==='incluido';
+  c.redondeo=Number(document.getElementById('c_redondeo').value)||0;
   c.servicio=document.getElementById('c_serv').checked;
   c.servicioPct=Number(document.getElementById('c_servp').value)||0;
   c.poolHora=Number(document.getElementById('c_poolh').value)||0;
