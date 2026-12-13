@@ -177,7 +177,18 @@ function defaultState(){
 let S;
 try{ S = JSON.parse(localStorage.getItem(KEY)) || defaultState(); }
 catch(e){ S = defaultState(); }
-function save(){ try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){} if(SYNC_LISTO) programarPush(); }
+var memLlena = false, memAvisoT = 0;
+const MEM_MAX = 5000000;
+function usoMemoria(){ try{ return Math.min(1, (localStorage.getItem(KEY)||'').length / MEM_MAX); }catch(e){ return 0; } }
+function save(){
+  try{ localStorage.setItem(KEY, JSON.stringify(S)); memLlena = false; }
+  catch(e){ memLlena = true; if(Date.now()-memAvisoT > 60000){ memAvisoT = Date.now(); setTimeout(()=>avisoFijo('La memoria de este aparato está llena y no se están guardando los cambios. Exportá el Excel y tocá "Borrar historial de ventas" en Ajustes.'), 0); } }
+  if(SYNC_LISTO) programarPush();
+}
+function avisoFijo(msg){
+  const t=document.createElement('div'); t.className='toast'; t.style.background='#b42318'; t.textContent=msg;
+  document.body.appendChild(t); setTimeout(()=>t.remove(),8000);
+}
 // Actualizaciones del menú sin borrar lo que ya editaron
 if(!S.menuVer){
   if(S.menu.every(i=>MENU_EJEMPLO.includes(i.nombre))) S.menu = menuLaTroja();
@@ -816,7 +827,9 @@ function vVentasCompu(){
   const prods = {};
   vs.forEach(v=>v.items.forEach(i=>{ prods[i.nombre]=prods[i.nombre]||{cant:0,monto:0}; prods[i.nombre].cant+=i.cant; prods[i.nombre].monto+=i.precio*i.cant; }));
   const top = Object.entries(prods).sort((a,b)=>b[1].cant-a[1].cant);
-  return `<div class="card">
+  const uso = usoMemoria(), pctUso = Math.round(uso*100);
+  const avisoMem = (memLlena || uso>=0.8) ? `<div class="card" style="border-color:#b42318;margin-bottom:12px"><b>${memLlena?'La memoria de este aparato está llena.':'La memoria de este aparato va por '+pctUso+'%.'}</b> Exportá el Excel y después tocá "Borrar historial de ventas" en Ajustes para hacer espacio.</div>` : '';
+  return avisoMem + `<div class="card">
     <div class="row">
       <h2 class="sec" style="margin:0">Ventas del día</h2>
       <select onchange="diaSel=this.value;render()" style="width:auto">${(dias.length?dias:[diaSel]).map(d=>`<option ${d===diaSel?'selected':''}>${d}</option>`).join('')}</select>
@@ -834,6 +847,7 @@ function vVentasCompu(){
       ${Object.entries(porMetodo).map(([k,v])=>`<div><span>${esc(k)}</span><span>${fmt(v)}</span></div>`).join('')}
       <div class="gran"><span>Total vendido</span><span>${fmt(sum('total'))}</span></div>
     </div>
+    <div class="muted" style="margin-top:8px;font-size:13px">${S.ventas.length} ventas guardadas · memoria usada ${pctUso}%</div>
   </div>
   <div class="card" style="margin-top:12px">
     <h2 class="sec">Cuentas</h2>
@@ -1152,10 +1166,10 @@ async function syncPushVentas(){
   finally{ syncVEnviando = false; }
 }
 function syncConectarVentas(){
-  const dias = EN_APP ? 2 : 62;
-  const desde = diaKey(Date.now() - (dias-1)*86400000);
+  const desde = diaKey(Date.now() - 86400000);
   syncVR = {};
-  const es = new EventSource(syncRutaVentas()+'?orderBy='+encodeURIComponent('"$key"')+'&startAt='+encodeURIComponent('"'+desde+'"'));
+  // La Sunmi solo baja los últimos 2 días; la compu baja todas las ventas compartidas.
+  const es = new EventSource(syncRutaVentas() + (EN_APP ? '?orderBy='+encodeURIComponent('"$key"')+'&startAt='+encodeURIComponent('"'+desde+'"') : ''));
   syncESv = es;
   const manejar = tipo => ev => {
     if(es!==syncESv) return;
