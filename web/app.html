@@ -205,7 +205,7 @@ function plugin(nombre){ if(!EN_APP) return null; try{ return CAP.registerPlugin
 const SUNMI = plugin('SunmiPrinter');
 if(EN_APP && !S.appIniciada){ S.config.ancho = 58; S.appIniciada = true; save(); }
 // En la Sunmi se borran solas las ventas que ya se enviaron a la compu y tienen más de 3 días
-if(EN_APP){ const lim = Date.now()-3*86400000; const n0=S.ventas.length; S.ventas = S.ventas.filter(v=>!((v.enviada||v.sheets) && v.fecha<lim)); if(S.ventas.length!==n0) save(); }
+if(EN_APP){ const lim = Date.now()-3*86400000; const n0=S.ventas.length; S.ventas = S.ventas.filter(v=>!((v.enviada||v.sheets||v.nube) && v.fecha<lim)); if(S.ventas.length!==n0) save(); }
 /* ============ Google Sheets ============ */
 let sheetsEnviando = false, sheetsEstado = '';
 function urlSheetsValida(u){ return /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(String(u||'').trim()); }
@@ -544,7 +544,7 @@ function cerrarCuenta(imprimir){
     id:uid(), numero:S.consecutivo, fecha:Date.now(), abierta:c.abierta,
     mesa:mesaNombre(mesaSel), items:c.items.map(i=>({nombre:i.nombre,precio:i.precio,cant:i.cant,nota:i.nota,sinServicio:!!i.sinServicio})),
     base:t.base, iva:t.iva, servicio:t.servicio, total:t.total,
-    metodo:pago.metodo, recibido:rec, vuelto:rec-t.total
+    metodo:pago.metodo, recibido:rec, vuelto:rec-t.total, origen:EN_APP?'Sunmi':'Compu'
   };
   S.ventas.push(venta);
   delete S.cuentas[mesaSel];
@@ -604,7 +604,7 @@ function cobrarParte(imprimir){
     id:uid(), numero:S.consecutivo, fecha:Date.now(), abierta:c.abierta,
     mesa:mesaNombre(mesaSel)+' (parte)', items:sel.map(i=>({nombre:i.nombre,precio:i.precio,cant:i.cant,nota:i.nota,sinServicio:!!i.sinServicio})),
     base:t.base, iva:t.iva, servicio:t.servicio, total:t.total,
-    metodo:parte.metodo, recibido:rec, vuelto:rec-t.total
+    metodo:parte.metodo, recibido:rec, vuelto:rec-t.total, origen:EN_APP?'Sunmi':'Compu'
   };
   S.ventas.push(venta);
   sel.forEach(s=>{ const i=c.items.find(x=>x.id===s.id); if(i) i.cant -= s.cant; });
@@ -790,7 +790,8 @@ function vVentasApp(){
   const pend = S.ventas.filter(v=>!v.enviada).length;
   const vs = S.ventas.filter(v=>diaKey(v.fecha)===diaKey(Date.now())).sort((a,b)=>b.fecha-a.fecha);
   const conSheets = urlSheetsValida(S.config.sheetsUrl);
-  return `${conSheets?bloqueSheets():''}<div class="card" ${conSheets?'style="margin-top:12px"':''}>
+  const archivo = syncActivo() ? `<div class="card" ${conSheets?'style="margin-top:12px"':''}><h2 class="sec">Ventas compartidas</h2><p class="muted" style="font-size:14px;margin:0">Las ventas de este aparato aparecen solas en la compu y en los demás aparatos conectados.</p></div>` : '';
+  return `${conSheets?bloqueSheets():''}${archivo}<div class="card" style="${conSheets||archivo?'margin-top:12px;':''}${syncActivo()?'display:none':''}">
     <h2 class="sec">${conSheets?'Enviar por archivo (si no hay internet)':'Enviar ventas a la compu'}</h2>
     <p class="muted" style="font-size:14px">Hay <b>${pend}</b> venta(s) sin enviar. Mandá el archivo a la compu (por WhatsApp, Drive o correo) y ahí lo cargás en Ventas con "Cargar ventas de la Sunmi".</p>
     <button class="primary" onclick="enviarVentas()" ${pend?'':'disabled'}>Enviar ventas</button>
@@ -896,7 +897,7 @@ function vAjustes(){
     </div>
     <div class="two">
       <div><label>IVA</label><select id="c_ivamodo">${[['incluido','Ya viene incluido en los precios'],['sumar','Sumarlo al precio al cobrar'],['no','No cobrar IVA']].map(([v,t])=>`<option value="${v}" ${ivaModo()===v?'selected':''}>${t}</option>`).join('')}</select></div>
-      <div><label>Redondear el total hacia arriba</label><select id="c_redondeo">${[[0,'No redondear'],[5,'A ₡5 (termina en 0 o 5)'],[10,'A ₡10'],[50,'A ₡50'],[100,'A ₡100']].map(([v,t])=>`<option value="${v}" ${(Number(c.redondeo)||0)===v?'selected':''}>${t}</option>`).join('')}</select></div>
+      <div><label><input type="checkbox" id="c_redondeo" ${Number(c.redondeo)?'checked':''} style="width:auto"> Redondear el total hacia arriba para que termine en 0 o 5</label></div>
     </div>
     <div class="two">
       <div><label><input type="checkbox" id="c_serv" ${c.servicio?'checked':''} style="width:auto"> Cobrar servicio</label></div>
@@ -952,7 +953,7 @@ function guardarAjustes(){
   c.tiqueteGrueso = document.getElementById('c_grueso').value!=='0';
   c.iva=Number(document.getElementById('c_iva').value)||0;
   c.ivaModo=document.getElementById('c_ivamodo').value; c.incluyeIva = c.ivaModo==='incluido';
-  c.redondeo=Number(document.getElementById('c_redondeo').value)||0;
+  c.redondeo=document.getElementById('c_redondeo').checked ? 5 : 0;
   c.servicio=document.getElementById('c_serv').checked;
   c.servicioPct=Number(document.getElementById('c_servp').value)||0;
   c.poolHora=Number(document.getElementById('c_poolh').value)||0;
@@ -988,7 +989,8 @@ async function recargarMenu(){
   S.menu = menuLaTroja(); save(); render(); toast('Menú original cargado');
 }
 async function borrarVentas(){
-  if(!await confirmar('¿Borrar TODO el historial de ventas? Descargá un respaldo antes.')) return;
+  if(!await confirmar(syncActivo() ? '¿Borrar TODO el historial de ventas, aquí y en la base compartida? Los otros aparatos conservan su copia. Descargá un respaldo antes.' : '¿Borrar TODO el historial de ventas? Descargá un respaldo antes.')) return;
+  if(syncActivo()){ try{ const r = await fetch(syncRutaVentas()+'?print=silent', {method:'DELETE'}); if(!r.ok) throw new Error('HTTP '+r.status); }catch(e){ return toast('No se pudo borrar en la base compartida. Revisá el internet.'); } }
   S.ventas=[]; save(); render();
 }
 
@@ -1108,6 +1110,7 @@ function syncTextoEstado(){
 function programarPush(){ if(!syncActivo()) return; clearTimeout(syncTimer); syncTimer = setTimeout(syncPush, 250); }
 async function syncPush(){
   if(!syncActivo()) return;
+  syncPushVentas();
   if(syncEnviando){ syncOtraVez = true; return; }
   const base = SY.base || {}, d = syncDiff(aplanar(S), base), rutas = Object.keys(d);
   if(!rutas.length){ if(syncEstado==='pend' && syncConectado) syncSetEstado('ok'); return; }
@@ -1128,7 +1131,57 @@ async function syncPush(){
     if(syncOtraVez){ syncOtraVez = false; programarPush(); }
   }
 }
-function syncCerrar(){ if(syncES){ try{ syncES.close(); }catch(e){} } syncES = null; syncConectado = false; }
+function syncCerrar(){ if(syncES){ try{ syncES.close(); }catch(e){} } syncES = null; syncConectado = false; if(syncESv){ try{ syncESv.close(); }catch(e){} } syncESv = null; }
+/* Ventas: solo se agregan (cada una con su id). Se guardan por día en "CODIGO-ventas". */
+let syncESv = null, syncVR = {}, syncVEnviando = false;
+function syncRutaVentas(){ return syncUrlBase()+'/locales/'+encodeURIComponent(SY.codigo+'-ventas')+'.json'; }
+function ventaNube(v){ const x = Object.assign({}, v); delete x.sheets; delete x.enviada; delete x.nube; return limpio(x); }
+async function syncPushVentas(){
+  if(!syncActivo() || syncVEnviando) return;
+  const pend = S.ventas.filter(v=>!v.nube && v.id).slice(0,200);
+  if(!pend.length) return;
+  const cuerpo = {}; pend.forEach(v=> cuerpo[diaKey(v.fecha)+'/'+v.id] = ventaNube(v));
+  syncVEnviando = true;
+  try{
+    const r = await fetch(syncRutaVentas()+'?print=silent', {method:'PATCH', body:JSON.stringify(cuerpo)});
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    const ids = new Set(pend.map(v=>v.id)); S.ventas.forEach(v=>{ if(ids.has(v.id)) v.nube = true; });
+    try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){}
+    if(S.ventas.some(v=>!v.nube)) setTimeout(syncPushVentas, 500);
+  }catch(e){ clearTimeout(syncReintento); syncReintento = setTimeout(syncPush, 15000); }
+  finally{ syncVEnviando = false; }
+}
+function syncConectarVentas(){
+  const dias = EN_APP ? 2 : 62;
+  const desde = diaKey(Date.now() - (dias-1)*86400000);
+  syncVR = {};
+  const es = new EventSource(syncRutaVentas()+'?orderBy='+encodeURIComponent('"$key"')+'&startAt='+encodeURIComponent('"'+desde+'"'));
+  syncESv = es;
+  const manejar = tipo => ev => {
+    if(es!==syncESv) return;
+    let m; try{ m = JSON.parse(ev.data); }catch(e){ return; }
+    if(!m || typeof m.path!=='string') return;
+    const ruta = m.path.split('/').filter(Boolean);
+    if(tipo==='put' && !ruta.length) syncVR = (m.data && typeof m.data==='object') ? m.data : {};
+    else if(tipo==='put') ponerEn(syncVR, ruta, m.data);
+    else Object.keys(m.data||{}).forEach(k=> ponerEn(syncVR, ruta.concat(k.split('/')), m.data[k]));
+    syncFusionarVentas();
+  };
+  es.addEventListener('put', manejar('put'));
+  es.addEventListener('patch', manejar('patch'));
+}
+function syncFusionarVentas(){
+  const locales = new Map(S.ventas.map(v=>[v.id, v])); let nuevas = 0, cambio = false;
+  Object.keys(syncVR||{}).forEach(dia=>{ const d = syncVR[dia]; if(!d || typeof d!=='object') return;
+    Object.keys(d).forEach(id=>{ const v = d[id]; if(!v || typeof v!=='object') return;
+      const l = locales.get(id);
+      if(!l){ S.ventas.push(Object.assign({}, v, {id, sheets:true, enviada:true, nube:true})); nuevas++; }
+      else if(!l.nube){ l.nube = true; cambio = true; }
+    });
+  });
+  if(nuevas || cambio){ try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){} }
+  if(nuevas && vista==='ventas') syncRefrescar();
+}
 function syncConectar(){
   syncCerrar();
   if(!syncActivo()){ syncSetEstado(''); return; }
@@ -1145,6 +1198,7 @@ function syncConectar(){
   es.addEventListener('patch', manejar('patch'));
   es.addEventListener('cancel', ()=>{ if(es===syncES){ syncCerrar(); syncSetEstado('error'); } });
   es.onerror = ()=>{ if(es!==syncES) return; syncConectado = false; syncSetEstado('pend'); };
+  syncConectarVentas();
 }
 function syncEvento(tipo, path, data){
   const ruta = path.split('/').filter(Boolean);
@@ -1176,7 +1230,7 @@ function syncRefrescar(){
 setInterval(()=>{ if(syncRenderPend) syncRefrescar(); }, 1500);
 setInterval(()=>{
   if(!syncActivo()) return;
-  if(!syncES || syncES.readyState===2) syncConectar();
+  if(!syncES || syncES.readyState===2 || !syncESv || syncESv.readyState===2) syncConectar();
   programarPush();
 }, 30000);
 window.addEventListener('online', ()=>{ if(!syncActivo()) return; if(!syncES || syncES.readyState===2) syncConectar(); programarPush(); });
@@ -1200,21 +1254,21 @@ function syncLeerUrl(){
 }
 async function syncCrear(){
   const url = syncLeerUrl(); if(!url) return;
-  if(!await dialogo({titulo:'Crear código del local', texto:'Este aparato va a subir su menú, mesas, ajustes y cuentas abiertas. Hacelo solo en el primer aparato; en los demás usá "Conectar con un código".', ok:'Crear código'})) return;
+  if(!await dialogo({titulo:'Crear código del local', texto:'Este aparato va a subir su menú, mesas, ajustes, cuentas abiertas y ventas. Hacelo solo en el primer aparato; en los demás usá "Conectar con un código".', ok:'Crear código'})) return;
   const codigo = nuevoCodigo(), f = aplanar(S);
   try{
     const r = await fetch(url+'/locales/'+codigo+'.json?print=silent', {method:'PUT', body:JSON.stringify(arbol(f))});
     if(!r.ok) throw new Error(r.status===401||r.status===403 ? 'la base no dio permiso (revisá las reglas)' : 'HTTP '+r.status);
   }catch(e){ toast('No se pudo conectar con la base: '+((e&&e.message)||e)); return; }
   SY = {url: FB_URL_FIJA ? undefined : url, codigo, on:true, base:f};
-  syncGuardarSY(); syncRemoto = arbol(f); syncConectar(); render();
+  syncGuardarSY(); syncRemoto = arbol(f); syncConectar(); programarPush(); render();
   dialogo({titulo:'Código del local', texto:'Escribí este código en los demás aparatos, en Ajustes > Sincronizar aparatos: '+codigo, ok:'Listo'});
 }
 async function syncUnirse(){
   const url = syncLeerUrl(); if(!url) return;
   const codigo = normalizarCodigo((document.getElementById('sy_codigo')||{}).value);
   if(!codigo) return toast('El código tiene 12 letras y números, por ejemplo ABCD-EFGH-JKMN');
-  if(!await dialogo({titulo:'Conectar este aparato', texto:'El menú, las mesas, los ajustes y las cuentas abiertas de este aparato se reemplazan por los del local. Las ventas ya cerradas de este aparato no se tocan.', ok:'Conectar'})) return;
+  if(!await dialogo({titulo:'Conectar este aparato', texto:'El menú, las mesas, los ajustes y las cuentas abiertas de este aparato se reemplazan por los del local. Las ventas ya cerradas de este aparato se suben y se comparten con los demás.', ok:'Conectar'})) return;
   let datos;
   try{
     const r = await fetch(url+'/locales/'+codigo+'.json');
@@ -1226,7 +1280,7 @@ async function syncUnirse(){
   SY = {url: FB_URL_FIJA ? undefined : url, codigo, on:true, base:f};
   syncGuardarSY(); syncRemoto = datos; syncAplicar(f);
   try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){}
-  syncConectar(); render(); toast('Listo, este aparato ya está conectado');
+  syncConectar(); programarPush(); render(); toast('Listo, este aparato ya está conectado');
 }
 async function syncDesconectar(){
   if(!await dialogo({titulo:'Desconectar este aparato', texto:'Este aparato deja de recibir y enviar cambios. Lo que tiene ahorita se queda guardado aquí.', ok:'Desconectar', peligro:true})) return;
@@ -1238,7 +1292,7 @@ function bloqueSync(){
     <h2 class="sec">Sincronizar aparatos</h2>
     <p style="margin:0 0 6px">Código del local: <b style="font-size:18px;letter-spacing:1px">${esc(SY.codigo)}</b></p>
     <p class="muted" style="font-size:14px;margin:0 0 6px">Estado: ${esc(syncTextoEstado()||'Conectando…')}</p>
-    <p class="muted" style="font-size:14px">Las mesas, el menú y los ajustes se comparten con los aparatos que tengan este código. Las ventas cerradas de cada aparato se quedan en ese aparato y se mandan a la hoja de Google.</p>
+    <p class="muted" style="font-size:14px">Las mesas, el menú y los ajustes se comparten con los aparatos que tengan este código. Las ventas cerradas también se comparten, así que desde la compu ves y exportás las de todos.</p>
     <div class="row"><button class="danger" onclick="syncDesconectar()">Desconectar este aparato</button></div>
   </div>`;
   return `<div class="card" style="margin-top:12px">
@@ -1254,7 +1308,7 @@ function bloqueSync(){
   </div>`;
 }
 SYNC_LISTO = true;
-if(syncActivo()) syncConectar();
+if(syncActivo()){ syncConectar(); programarPush(); }
 
 render();
 window.__appOK = true;
