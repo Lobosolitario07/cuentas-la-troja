@@ -1,14 +1,32 @@
-name: Construir APK
+name: Construir APK y publicar la app
 on:
   push:
   workflow_dispatch:
 permissions:
   contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: construir
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Poner el número de versión
+        run: |
+          VER=${{ github.run_number }}
+          sed "s/<meta name=\"app-version\" content=\"DEV\">/<meta name=\"app-version\" content=\"$VER\">/" web/app.html > www/app.html
+          grep -q "content=\"$VER\"" www/app.html
+          mkdir -p site
+          cp www/app.html site/app.html
+          cp www/app.html site/index.html
+          echo "{\"version\": $VER}" > site/version.json
+          touch site/.nojekyll
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -29,3 +47,13 @@ jobs:
           tag_name: apk-${{ github.run_number }}
           name: Cuentas La Troja ${{ github.run_number }}
           files: cuentas-la-troja.apk
+  pages:
+    needs: build
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

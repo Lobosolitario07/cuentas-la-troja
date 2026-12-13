@@ -31,3 +31,10 @@ VENTAS A GOOGLE SHEETS
 El código para la hoja está en apps-script/Codigo.gs. Los pasos para
 publicarlo están en el chat con Claude. El enlace que da Google se pega
 en Ajustes > Google Sheets, en la compu y en la Sunmi.
+
+ACTUALIZACIONES SOLAS
+La app (web/app.html) se publica en https://lobosolitario07.github.io/cuentas-la-troja/
+cada vez que se sube un cambio. El APK trae un cargador (www/index.html) que
+revisa esa página al abrir y, si hay versión nueva, la guarda y avisa.
+En la compu se puede usar esa misma dirección en Chrome.
+Para que funcione, GitHub Pages tiene que estar activado con la fuente "GitHub Actions".

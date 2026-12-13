@@ -2,3 +2,5 @@ node_modules/
 android/app/build/
 android/build/
 android/.gradle/
+www/app.html
+site/
