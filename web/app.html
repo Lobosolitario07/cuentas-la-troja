@@ -91,6 +91,14 @@
 
   /* Tiquete */
   #ticket{display:none}
+  .tvista{font-family:"Courier New",monospace;color:#000;font-size:13px;line-height:1.35;background:#fff;border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:0 auto;max-width:320px}
+  .tvista .c{text-align:center} .tvista .b{font-weight:bold} .tvista .big{font-size:16px}
+  .tvista hr{border:0;border-top:1px dashed #000;margin:4px 0}
+  .tvista table{width:100%} .tvista table td{border:0;padding:1px 0;font-size:13px}
+  .tvista .r{text-align:right;white-space:nowrap}
+  .anulada td{color:#9a9a9a;text-decoration:line-through}
+  .navdia{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+  .navdia input{width:auto}
   @media print{
     body{background:#fff}
     #app,.modal-bg,.toast{display:none !important}
@@ -263,7 +271,7 @@ async function probarSheets(){
 setInterval(()=>{ if(S.ventas.some(v=>!v.sheets)) enviarSheets(false); }, 120000);
 window.addEventListener('online', ()=>enviarSheets(false));
 setTimeout(()=>enviarSheets(false), 3000);
-function numVenta(v){ return (v.origen?v.origen.charAt(0)+'-':'')+String(v.numero).padStart(5,'0'); }
+function numVenta(v){ return esAnulada(v) ? 'Anulada' : (v.origen?v.origen.charAt(0)+'-':'')+String(v.numero).padStart(5,'0'); }
 async function enviarVentas(){
   const pend = S.ventas.filter(v=>!v.enviada);
   if(!pend.length) return toast('No hay ventas nuevas para enviar');
@@ -291,6 +299,18 @@ const fmt = n => '₡' + Math.round(n).toLocaleString('es-CR');
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const hora = ts => new Date(ts).toLocaleTimeString('es-CR',{hour:'2-digit',minute:'2-digit'});
 const fecha = ts => new Date(ts).toLocaleDateString('es-CR');
+// "8:15 p. m." si es de hoy, "ayer 8:15 p. m." o "13/12/2026 8:15 p. m." si es de antes
+function desdeTxt(ts){
+  const d = diaKey(ts), hoy = diaKey(Date.now()), ayer = diaKey(Date.now()-86400000);
+  return d===hoy ? hora(ts) : (d===ayer ? 'ayer '+hora(ts) : fecha(ts)+' '+hora(ts));
+}
+function diaTxt(k){
+  if(k===diaKey(Date.now())) return 'Hoy';
+  if(k===diaKey(Date.now()-86400000)) return 'Ayer';
+  const [y,m,d] = k.split('-').map(Number);
+  return new Date(y,m-1,d).toLocaleDateString('es-CR',{weekday:'long',day:'numeric',month:'long'});
+}
+const esAnulada = v => !!(v && v.anulada);
 const diaKey = ts => { const d=new Date(ts); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); };
 function toast(msg){
   const t=document.createElement('div'); t.className='toast'; t.textContent=msg;
@@ -381,11 +401,15 @@ function vMesas(){
     if(c && c.items.length){
       const t = calcMesa(m.id,c.items).total;
       const n = c.items.reduce((a,i)=>a+i.cant,0);
-      return `<button class="mesa ocupada" onclick="go('cuenta','${m.id}')"><b>${esc(m.nombre)}</b><span class="tot">${fmt(t)}</span><small>${n} art. · desde ${hora(c.abierta)}</small></button>`;
+      return `<button class="mesa ocupada" onclick="go('cuenta','${m.id}')"><b>${esc(m.nombre)}</b><span class="tot">${fmt(t)}</span><small>${n} art. · desde ${desdeTxt(c.abierta)}</small></button>`;
     }
     return `<button class="mesa" onclick="go('cuenta','${m.id}')"><b>${esc(m.nombre)}</b><small>Libre</small></button>`;
   }).join('');
-  return `<div class="row" style="margin-bottom:12px"><span class="muted">${abiertas} cuenta(s) abierta(s)</span></div><div class="grid">${mesas}</div>`;
+  const pend = Object.keys(S.cuentas).filter(esPendiente).map(id=>[id,S.cuentas[id]]).filter(([,c])=>c && c.items && c.items.length)
+    .sort((a,b)=>(a[1].abierta||0)-(b[1].abierta||0));
+  const bloquePend = pend.length ? `<h2 class="sec" style="margin-top:18px">Cuentas pendientes</h2><div class="grid">${pend.map(([id,c])=>
+    `<button class="mesa ocupada" onclick="go('cuenta','${id}')"><b>${esc(c.nombre||'Sin nombre')}</b><span class="tot">${fmt(calcMesa(id,c.items).total)}</span><small>desde ${desdeTxt(c.abierta)}</small></button>`).join('')}</div>` : '';
+  return `<div class="row" style="margin-bottom:12px"><span class="muted">${abiertas} cuenta(s) abierta(s)</span></div><div class="grid">${mesas}</div>${bloquePend}`;
 }
 
 /* ============ Cuenta de una mesa ============ */
@@ -393,10 +417,16 @@ function getCuenta(id, crear){
   if(!S.cuentas[id] && crear) S.cuentas[id] = {abierta:Date.now(), items:[]};
   return S.cuentas[id];
 }
-function mesaNombre(id){ const m=S.mesas.find(x=>x.id===id); return m?m.nombre:'(mesa borrada)'; }
+function mesaNombre(id){
+  const m=S.mesas.find(x=>x.id===id); if(m) return m.nombre;
+  const c=S.cuentas[id]; if(c && c.nombre) return 'Pendiente: '+c.nombre;
+  return '(mesa borrada)';
+}
+const esPendiente = id => String(id).startsWith('p_');
 
 function vCuenta(){
-  const m = S.mesas.find(x=>x.id===mesaSel);
+  let m = S.mesas.find(x=>x.id===mesaSel);
+  if(!m && esPendiente(mesaSel) && S.cuentas[mesaSel]) m = {id:mesaSel, nombre:mesaNombre(mesaSel), tipo:'normal', pendiente:true};
   if(!m){ vista='mesas'; return vMesas(); }
   const c = S.cuentas[m.id];
   const items = c ? c.items : [];
@@ -424,7 +454,7 @@ function vCuenta(){
   <div class="row" style="margin-bottom:10px">
     <button onclick="go('mesas')">← Mesas</button>
     <h2 class="sec" style="margin:0">${esc(m.nombre)}</h2>
-    <span class="muted">${c?'Abierta '+hora(c.abierta):'Libre'}</span>
+    <span class="muted">${c?'Abierta '+desdeTxt(c.abierta):'Libre'}</span>
   </div>
   ${poolCard}
   <div class="cuenta">
@@ -450,7 +480,8 @@ function vCuenta(){
         <select id="moverA" style="flex:1"><option value="">Mover cuenta a...</option>${otras.map(x=>`<option value="${x.id}">${esc(x.nombre)}</option>`).join('')}</select>
         <button class="small" onclick="mover()">Mover</button>
         <button class="small danger" onclick="anular()">Anular cuenta</button>
-      </div>`:''}
+      </div>
+      ${m.pendiente?'':`<div class="row" style="margin-top:10px"><button class="small" onclick="dejarPendiente()" ${enJuego?'disabled':''}>Dejar pendiente a nombre de alguien</button></div>`}`:''}
     </div>
   </div>
   <div class="barra-total"><span>Total <b>${fmt(t.total)}</b><br><small>${items.reduce((a,i)=>a+i.cant,0)} productos</small></span><button onclick="document.getElementById('panelCuenta').scrollIntoView({behavior:'smooth'})">Ver cuenta ↓</button></div>`;
@@ -500,10 +531,32 @@ function mover(){
   if(!dest) return toast('Elegí la mesa de destino');
   if(S.cuentas[mesaSel].poolInicio) return toast('Desocupá el pool antes de mover la cuenta');
   S.cuentas[dest] = S.cuentas[mesaSel]; delete S.cuentas[mesaSel];
+  delete S.cuentas[dest].nombre;
   save(); toast('Cuenta movida a '+mesaNombre(dest)); go('cuenta', dest);
 }
+async function dejarPendiente(){
+  const c = S.cuentas[mesaSel]; if(!c || !c.items.length) return;
+  if(c.poolInicio) return toast('Desocupá el pool antes');
+  const r = await dialogo({titulo:'Dejar pendiente', ok:'Dejar pendiente',
+    texto:'La cuenta sale de '+mesaNombre(mesaSel)+' y queda en "Cuentas pendientes" hasta que la cobrés. La mesa queda libre.',
+    campos:[{id:'nom', label:'A nombre de'}]});
+  if(!r) return;
+  const nom = String(r.nom||'').trim(); if(!nom) return toast('Poné un nombre');
+  const id = 'p_'+uid();
+  S.cuentas[id] = Object.assign(c, {nombre:nom});
+  delete S.cuentas[mesaSel];
+  save(); toast('Cuenta pendiente de '+nom); go('mesas');
+}
 async function anular(){
-  if(!await confirmar('¿Anular la cuenta de '+mesaNombre(mesaSel)+'? Se borra sin registrar venta.')) return;
+  if(!await confirmar('¿Anular la cuenta de '+mesaNombre(mesaSel)+'? No se cobra, pero queda anotada en Ventas como anulada.')) return;
+  const c = S.cuentas[mesaSel];
+  if(c && c.items.length){
+    const t = calcMesa(mesaSel, c.items);
+    S.ventas.push({id:uid(), numero:0, fecha:Date.now(), abierta:c.abierta, mesa:mesaNombre(mesaSel), anulada:true,
+      items:c.items.map(i=>({nombre:i.nombre,precio:i.precio,cant:i.cant,nota:i.nota,sinServicio:!!i.sinServicio})),
+      base:0, iva:0, servicio:0, total:0, montoAnulado:t.total, metodo:'Anulada', recibido:0, vuelto:0,
+      origen:EN_APP?'Sunmi':'Compu', sheets:true, enviada:true});
+  }
   delete S.cuentas[mesaSel]; save(); go('mesas');
 }
 
@@ -651,15 +704,29 @@ function imprimirPrecuenta(){
     <table>${lineasItems(c.items)}</table><hr>${bloqueTotales(t)}<hr>
     <div class="c">Documento informativo.<br>No es comprobante electrónico.</div>`);
 }
-function imprimirVenta(v){
-  imprimirHTML(`${encabezadoTicket()}
+function imprimirVenta(v){ imprimirHTML(htmlVenta(v)); }
+function htmlVenta(v){
+  if(esAnulada(v)) return `<div class="c b">CUENTA ANULADA</div><div class="c">No se cobró</div><hr>
+    <div>${esc(v.mesa)}</div><div>Anulada: ${fecha(v.fecha)} ${hora(v.fecha)}</div>${v.abierta?`<div>Abierta: ${fecha(v.abierta)} ${hora(v.abierta)}</div>`:''}<div>En: ${esc(v.origen||'')}</div><hr>
+    <table>${lineasItems(v.items)}</table><hr><table><tr><td class="b">Monto anulado</td><td class="r b">${fmt(v.montoAnulado||0)}</td></tr></table>`;
+  return `${encabezadoTicket()}
     <div>Cuenta N.° ${numVenta(v)}</div>
     <div>${esc(v.mesa)}</div><div>${fecha(v.fecha)} ${hora(v.fecha)}</div><hr>
     <table>${lineasItems(v.items)}</table><hr>${bloqueTotales(v)}<hr>
     <table><tr><td>Pago: ${esc(v.metodo)}</td><td class="r"></td></tr>
     ${v.metodo==='Efectivo'?`<tr><td>Recibido</td><td class="r">${fmt(v.recibido)}</td></tr><tr><td>Vuelto</td><td class="r">${fmt(v.vuelto)}</td></tr>`:''}</table><hr>
     <div class="c">${esc(S.config.pie||'')}</div>
-    <div class="c" style="font-size:10px;margin-top:4px">No es comprobante electrónico.<br>Solicite su factura electrónica.</div>`);
+    <div class="c" style="font-size:10px;margin-top:4px">No es comprobante electrónico.<br>Solicite su factura electrónica.</div>`;
+}
+function verTiquete(id){
+  const v = S.ventas.find(x=>x.id===id); if(!v) return;
+  cerrarModal();
+  const bg = document.createElement('div'); bg.className='modal-bg'; bg.id='modal';
+  bg.onclick = e=>{ if(e.target===bg) cerrarModal(); };
+  bg.innerHTML = `<div class="modal"><div class="tvista">${htmlVenta(v)}</div>
+    <div class="row" style="margin-top:14px"><button onclick="cerrarModal()">Cerrar</button>
+    ${esAnulada(v)?'':`<button class="spacer" onclick="cerrarModal();reimprimir('${v.id}')">Reimprimir</button>`}</div></div>`;
+  document.body.appendChild(bg);
 }
 function imprimirHTML(html){
   const ancho = Number(S.config.ancho)===58 ? 48 : 72; // área imprimible en mm
@@ -789,6 +856,26 @@ async function borrarProd(id){
 
 /* ============ Ventas ============ */
 let diaSel = null;
+function navDia(){
+  const hoy = diaKey(Date.now());
+  if(!diaSel) diaSel = hoy;
+  const dias = [...new Set(S.ventas.map(v=>diaKey(v.fecha)))];
+  const ant = dias.filter(d=>d<diaSel).sort().pop();
+  const sig = dias.filter(d=>d>diaSel).sort()[0];
+  const ir = d => d ? `onclick="diaSel='${d}';render()"` : 'disabled';
+  return `<div class="navdia">
+    <button class="small" ${ir(ant)}>‹ Anterior</button>
+    ${EN_APP ? `<b style="padding:0 4px">${esc(diaTxt(diaSel))}</b>`
+             : `<input type="date" value="${diaSel}" max="${hoy}" onchange="if(this.value){diaSel=this.value;render()}">`}
+    <button class="small" ${ir(sig)}>Siguiente ›</button>
+    ${diaSel!==hoy?`<button class="small" onclick="diaSel='${hoy}';render()">Hoy</button>`:''}
+  </div>${EN_APP?'':`<div class="muted" style="font-size:13px;margin-top:4px">${esc(diaTxt(diaSel))}. Anterior y Siguiente saltan a los días que tienen ventas.</div>`}`;
+}
+function filaVenta(v, conHora){
+  return `<tr class="${esAnulada(v)?'anulada':''}"><td>${numVenta(v)}</td>${conHora?`<td>${hora(v.fecha)}</td>`:''}<td>${esc(v.mesa)}</td>${conHora?`<td>${esc(v.metodo)}</td>`:''}
+    <td class="num">${fmt(esAnulada(v)?(v.montoAnulado||0):v.total)}</td>
+    <td class="num" style="white-space:nowrap"><button class="small" onclick="verTiquete('${v.id}')">Ver</button>${esAnulada(v)?'':` <button class="small" onclick="reimprimir('${v.id}')">Reimprimir</button>`}</td></tr>`;
+}
 function bloqueSheets(){
   const pend = S.ventas.filter(v=>!v.sheets).length;
   return `<div class="card"><h2 class="sec">Hoja de Google Sheets</h2>
@@ -799,7 +886,10 @@ function bloqueSheets(){
 }
 function vVentasApp(){
   const pend = S.ventas.filter(v=>!v.enviada).length;
-  const vs = S.ventas.filter(v=>diaKey(v.fecha)===diaKey(Date.now())).sort((a,b)=>b.fecha-a.fecha);
+  if(!diaSel) diaSel = diaKey(Date.now());
+  const todas = S.ventas.filter(v=>diaKey(v.fecha)===diaSel).sort((a,b)=>b.fecha-a.fecha);
+  const vs = todas.filter(v=>!esAnulada(v));
+  const esHoy = diaSel===diaKey(Date.now());
   const conSheets = urlSheetsValida(S.config.sheetsUrl);
   const archivo = syncActivo() ? `<div class="card" ${conSheets?'style="margin-top:12px"':''}><h2 class="sec">Ventas compartidas</h2><p class="muted" style="font-size:14px;margin:0">Las ventas de este aparato aparecen solas en la compu y en los demás aparatos conectados.</p></div>` : '';
   return `${conSheets?bloqueSheets():''}${archivo}<div class="card" style="${conSheets||archivo?'margin-top:12px;':''}${syncActivo()?'display:none':''}">
@@ -807,27 +897,28 @@ function vVentasApp(){
     <p class="muted" style="font-size:14px">Hay <b>${pend}</b> venta(s) sin enviar. Mandá el archivo a la compu (por WhatsApp, Drive o correo) y ahí lo cargás en Ventas con "Cargar ventas de la Sunmi".</p>
     <button class="primary" onclick="enviarVentas()" ${pend?'':'disabled'}>Enviar ventas</button>
   </div>
-  ${resumenHoyApp(vs)}
+  <div class="card" style="margin-top:12px">${navDia()}<p class="muted" style="font-size:13px;margin:6px 0 0">Aquí se guardan los últimos 3 días. Los días anteriores se ven en la compu.</p></div>
+  ${resumenHoyApp(vs, esHoy)}
   <div class="card" style="margin-top:12px">
-    <h2 class="sec">Cuentas de hoy</h2>
-    ${vs.length?`<table><tbody>${vs.map(v=>`<tr><td>${numVenta(v)}</td><td>${hora(v.fecha)}</td><td>${esc(v.mesa)}</td>
-      <td class="num"><button class="small" onclick="reimprimir('${v.id}')">Reimprimir</button></td></tr>`).join('')}</tbody></table>`:'<div class="empty">Todavía no hay cuentas cerradas hoy.</div>'}
+    <h2 class="sec">Cuentas ${esHoy?'de hoy':'del día'}</h2>
+    ${todas.length?`<table><tbody>${todas.map(v=>filaVenta(v,false)).join('')}</tbody></table>`:`<div class="empty">${esHoy?'Todavía no hay cuentas cerradas hoy.':'No hay cuentas de ese día en este aparato.'}</div>`}
   </div>`;
 }
-function resumenHoyApp(vs){
+function resumenHoyApp(vs, esHoy){
+  const tit = esHoy===false ? 'Total del día' : 'Hoy', titTop = esHoy===false ? 'Lo más vendido ese día' : 'Lo más vendido hoy';
   if(!vs.length) return '';
   const porMetodo = {}; vs.forEach(v=>porMetodo[v.metodo]=(porMetodo[v.metodo]||0)+v.total);
   const prods = {}; vs.forEach(v=>v.items.forEach(i=>{ prods[i.nombre]=prods[i.nombre]||{cant:0,monto:0}; prods[i.nombre].cant+=i.cant; prods[i.nombre].monto+=i.precio*i.cant; }));
   const top = Object.entries(prods).sort((a,b)=>b[1].cant-a[1].cant).slice(0,10);
   return `<div class="card" style="margin-top:12px">
-    <h2 class="sec">Hoy</h2>
+    <h2 class="sec">${tit}</h2>
     <div class="totales">
       <div><span>Cuentas cerradas</span><b>${vs.length}</b></div>
       ${Object.entries(porMetodo).map(([k,v])=>`<div><span>${esc(k)}</span><span>${fmt(v)}</span></div>`).join('')}
       <div class="gran"><span>Total vendido</span><span>${fmt(vs.reduce((a,v)=>a+v.total,0))}</span></div>
     </div>
   </div>
-  <div class="card" style="margin-top:12px"><h2 class="sec">Lo más vendido hoy</h2><table><tbody>${
+  <div class="card" style="margin-top:12px"><h2 class="sec">${titTop}</h2><table><tbody>${
     top.map(([n,d])=>`<tr><td>${esc(n)}</td><td class="num">${d.cant}</td><td class="num">${fmt(d.monto)}</td></tr>`).join('')}</tbody></table></div>`;
 }
 function vVentas(){
@@ -835,9 +926,10 @@ function vVentas(){
   return (urlSheetsValida(S.config.sheetsUrl)?bloqueSheets()+'<div style="height:12px"></div>':'') + vVentasCompu();
 }
 function vVentasCompu(){
-  const dias = [...new Set(S.ventas.map(v=>diaKey(v.fecha)))].sort().reverse();
-  if(!diaSel || !dias.includes(diaSel)) diaSel = dias[0] || diaKey(Date.now());
-  const vs = S.ventas.filter(v=>diaKey(v.fecha)===diaSel).sort((a,b)=>b.fecha-a.fecha);
+  if(!diaSel) diaSel = diaKey(Date.now());
+  const todas = S.ventas.filter(v=>diaKey(v.fecha)===diaSel).sort((a,b)=>b.fecha-a.fecha);
+  const vs = todas.filter(v=>!esAnulada(v));
+  const anuladas = todas.length - vs.length;
   const sum = k => vs.reduce((a,v)=>a+v[k],0);
   const porMetodo = {};
   vs.forEach(v=>porMetodo[v.metodo]=(porMetodo[v.metodo]||0)+v.total);
@@ -849,15 +941,16 @@ function vVentasCompu(){
   return avisoMem + `<div class="card">
     <div class="row">
       <h2 class="sec" style="margin:0">Ventas del día</h2>
-      <select onchange="diaSel=this.value;render()" style="width:auto">${(dias.length?dias:[diaSel]).map(d=>`<option ${d===diaSel?'selected':''}>${d}</option>`).join('')}</select>
       <span class="spacer"></span>
       <button class="small" onclick="imprimirCierre()">Imprimir cierre</button>
       <button class="small" onclick="exportarCSV()">Exportar CSV</button>
       <label style="margin:0"><span class="btn" style="display:inline-block;border:1px solid var(--line);border-radius:8px;padding:6px 10px;background:#fff;color:var(--ink);cursor:pointer;font-size:14px">Cargar ventas de la Sunmi</span>
         <input type="file" accept=".json,application/json" onchange="importarVentas(this.files[0]);this.value=''" style="display:none"></label>
     </div>
+    <div style="margin-top:10px">${navDia()}</div>
     <div class="totales" style="margin-top:10px">
       <div><span>Cuentas cerradas</span><b>${vs.length}</b></div>
+      ${anuladas?`<div><span>Cuentas anuladas (no suman)</span><span>${anuladas}</span></div>`:''}
       <div><span>Subtotal sin IVA</span><span>${fmt(sum('base'))}</span></div>
       <div><span>IVA</span><span>${fmt(sum('iva'))}</span></div>
       <div><span>Servicio</span><span>${fmt(sum('servicio'))}</span></div>
@@ -868,17 +961,16 @@ function vVentasCompu(){
   </div>
   <div class="card" style="margin-top:12px">
     <h2 class="sec">Cuentas</h2>
-    ${vs.length?`<table><thead><tr><th>N.°</th><th>Hora</th><th>Mesa</th><th>Pago</th><th class="num">Total</th><th></th></tr></thead><tbody>${
-      vs.map(v=>`<tr><td>${numVenta(v)}</td><td>${hora(v.fecha)}</td><td>${esc(v.mesa)}</td><td>${esc(v.metodo)}</td><td class="num">${fmt(v.total)}</td>
-      <td class="num"><button class="small" onclick="reimprimir('${v.id}')">Reimprimir</button></td></tr>`).join('')
+    ${todas.length?`<table><thead><tr><th>N.°</th><th>Hora</th><th>Mesa</th><th>Pago</th><th class="num">Total</th><th></th></tr></thead><tbody>${
+      todas.map(v=>filaVenta(v,true)).join('')
     }</tbody></table>`:'<div class="empty">No hay ventas este día.</div>'}
   </div>
   ${top.length?`<div class="card" style="margin-top:12px"><h2 class="sec">Lo más vendido</h2><table><tbody>${
     top.map(([n,d])=>`<tr><td>${esc(n)}</td><td class="num">${d.cant}</td><td class="num">${fmt(d.monto)}</td></tr>`).join('')}</tbody></table></div>`:''}`;
 }
-function reimprimir(id){ const v=S.ventas.find(x=>x.id===id); if(v) imprimirVenta(v); }
+function reimprimir(id){ const v=S.ventas.find(x=>x.id===id); if(v && !esAnulada(v)) imprimirVenta(v); }
 function imprimirCierre(){
-  const vs = S.ventas.filter(v=>diaKey(v.fecha)===diaSel);
+  const vs = S.ventas.filter(v=>diaKey(v.fecha)===diaSel && !esAnulada(v));
   const sum = k => vs.reduce((a,v)=>a+v[k],0);
   const porMetodo = {}; vs.forEach(v=>porMetodo[v.metodo]=(porMetodo[v.metodo]||0)+v.total);
   imprimirHTML(`${encabezadoTicket()}<div class="c b">CIERRE DEL DÍA</div><div class="c">${diaSel}</div><hr>
@@ -891,7 +983,7 @@ function imprimirCierre(){
 }
 function exportarCSV(){
   const rows = [['numero','fecha','hora','mesa','metodo','subtotal_sin_iva','iva','servicio','total','detalle']];
-  S.ventas.slice().sort((a,b)=>a.fecha-b.fecha).forEach(v=>rows.push([
+  S.ventas.filter(v=>!esAnulada(v)).sort((a,b)=>a.fecha-b.fecha).forEach(v=>rows.push([
     numVenta(v), diaKey(v.fecha), hora(v.fecha), v.mesa, v.metodo, Math.round(v.base), Math.round(v.iva), Math.round(v.servicio), v.total,
     v.items.map(i=>i.cant+'x '+i.nombre).join(' | ')
   ]));
@@ -1080,6 +1172,7 @@ function aplanar(st){
   Object.keys(st.cuentas||{}).forEach(mid=>{
     const c = st.cuentas[mid]; if(!c) return;
     f['cuentas/'+mid+'/abierta'] = JSON.stringify(c.abierta||0);
+    if(c.nombre) f['cuentas/'+mid+'/nombre'] = JSON.stringify(c.nombre);
     if(c.poolInicio) f['cuentas/'+mid+'/poolInicio'] = JSON.stringify(c.poolInicio);
     (c.items||[]).forEach((it,i)=>{ f['cuentas/'+mid+'/items/'+it.id] = jsonLimpio(Object.assign({}, it, {o:i})); });
   });
@@ -1093,6 +1186,7 @@ function aplanarRemoto(R){
   Object.keys(cu).forEach(mid=>{
     const c = cu[mid]; if(!c || typeof c!=='object') return;
     if(c.abierta!=null) f['cuentas/'+mid+'/abierta'] = JSON.stringify(c.abierta);
+    if(c.nombre!=null) f['cuentas/'+mid+'/nombre'] = JSON.stringify(c.nombre);
     if(c.poolInicio) f['cuentas/'+mid+'/poolInicio'] = JSON.stringify(c.poolInicio);
     const it = c.items || {};
     Object.keys(it).forEach(id=>{ if(it[id]!=null && typeof it[id]==='object') f['cuentas/'+mid+'/items/'+id] = jsonLimpio(it[id]); });
